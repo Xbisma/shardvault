@@ -38,6 +38,19 @@ int main() {
   expect(both.size() == 2 && both[0] == 1 && both[1] == 2, "several nodes can die in one check");
   expect(t.age(3, 6.0) > 0.4 && t.age(3, 6.0) < 0.6, "age is measured from the last heartbeat");
 
+  {  // planned power-off
+    HealthTracker p(3, 3.0);
+    p.start(0.0);
+    expect(p.set_dead(1) && !p.alive(1), "set_dead marks a live node dead");
+    expect(!p.set_dead(1), "set_dead on a dead node reports false (dead only once)");
+    expect(p.check(100.0).size() == 1 && p.check(100.1).empty(),
+           "check() does not report a node that set_dead already marked");
+    expect(!p.set_dead(0) && !p.set_dead(7), "set_dead ignores invalid ranks");
+    p.start(200.0);
+    p.set_dead(2);
+    expect(p.heartbeat(2, 201.0) && p.alive(2), "a later heartbeat revives it");
+  }
+
   std::printf(failures ? "%d test(s) FAILED\n" : "all tests passed\n", failures);
   return failures ? 1 : 0;
 }

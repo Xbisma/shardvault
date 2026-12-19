@@ -41,6 +41,10 @@ int main() {
     store.get(h, back);
     expect(sha256_hex(back.data(), back.size()) == h, "copy healed after re-put");
 
+    expect(store.remove(h) && !store.has(h), "remove deletes the chunk file");
+    expect(!store.remove(h), "removing an absent chunk reports false, no crash");
+    expect(store.put(h, data.data(), data.size()) && store.has(h), "a removed chunk can be stored again");
+
     std::vector<uint8_t> none;
     expect(!store.get(std::string(64, '0'), none), "get of unknown chunk fails");
 

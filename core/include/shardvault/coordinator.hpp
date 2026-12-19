@@ -12,8 +12,10 @@
 #include <string>
 #include <vector>
 
+#include "shardvault/config.hpp"
 #include "shardvault/health_tracker.hpp"
 #include "shardvault/repair_planner.hpp"
+#include "shardvault/schedule.hpp"
 
 namespace shardvault {
 
@@ -67,6 +69,14 @@ class Coordinator {
   void print_health();
   int selftest(int megabytes);
   int faulttest(int megabytes);
+  int cuttest(bool precopy_on, int megabytes);
+
+  // ---- power schedule (Phase 3)
+  bool cmd_cut(const std::vector<std::string>& args);
+  bool cmd_power(const std::vector<std::string>& args);
+  int add_cut(int zone, double start_wall, double duration);
+  void print_cuts() const;
+  void save_schedule();
 
   // ---- failure simulation
   void crash_node(int rank);
@@ -79,6 +89,11 @@ class Coordinator {
   bool wait_until(const std::function<bool()>& cond, double timeout_s);
   void on_node_dead(int rank, double t);
   void on_node_alive(int rank, double t);
+  void cancel_repairs_of(int rank);
+  void poll_power(double t);                    // power simulator + policy flags
+  void power_off_node(int rank, double t);
+  void power_on_node(int rank, double t);
+  void trim_tick(double t);                     // drop surplus copies after a quiet period
   void handle_replica_ack(const std::vector<uint8_t>& msg);
   void repair_tick(double t);
   void fail_repair(const Repair& r, const char* why);
@@ -87,9 +102,22 @@ class Coordinator {
   void drain_stray_messages();
 
   // ---- helpers
+  // One definition of "usable", used everywhere (see repair_planner.hpp):
+  bool up(int r) const { return tracker_.alive(r); }                     // can answer now
+  bool staying(int r) const { return tracker_.alive(r) && !leaving_[static_cast<std::size_t>(r)]; }
+  // Physical truth kept by the power simulator (independent of what the coordinator believes):
+  bool powered(int r) const {
+    return !simulated_crash_[static_cast<std::size_t>(r)] && !power_off_[static_cast<std::size_t>(r)];
+  }
+  bool any_leaving() const;
+  const char* state_name(int rank) const;  // ALIVE / LEAVING / OFF / DEAD
+  double wall_now() const;                 // seconds since 1970 (the schedule uses wall-clock time)
   std::vector<NodeView> node_views() const;
-  int live_count(const ChunkInfo& c) const;
-  int unrepaired_chunks() const;  // chunks with 1..desired-1 live copies
+  int live_count(const ChunkInfo& c) const;     // staying copies (the ones that count)
+  int up_count(const ChunkInfo& c) const;       // copies that can answer now
+  int powered_count(const ChunkInfo& c) const;  // copies on physically powered nodes
+  int count_unprotected() const;                // chunks with fewer staying copies than desired
+  int unrepaired_chunks() const;  // chunks with a source but fewer staying copies than desired
   bool fully_repaired() const { return repairs_.empty() && unrepaired_chunks() == 0; }
   std::vector<int> place_chunk(std::vector<uint64_t>& pending);
   bool fetch_chunk(int rank, const std::string& hash, uint32_t size, std::vector<uint8_t>& out);
@@ -121,10 +149,30 @@ class Coordinator {
 
   // metrics (chunk-seconds spent below 3 and below 2 live copies)
   double last_metric_t_ = 0;
-  int cnt_under_full_ = 0, cnt_at_risk_ = 0;
+  int cnt_under_full_ = 0, cnt_at_risk_ = 0;  // metrics use the physical state (powered copies)
   double under_full_seconds_ = 0, at_risk_seconds_ = 0;
 
-  std::vector<char> simulated_crash_;    // for display only
+  std::vector<char> simulated_crash_;    // the `crash` command (physical truth)
+
+  // power simulator ("the world") and policy ("the coordinator's brain"), Phase 3
+  Schedule schedule_;
+  bool precopy_ = true;                  // policy: read the schedule and copy before a cut
+  double lead_ = kPowerCutLeadTimeSec;   // seconds before a cut when copying starts
+  std::vector<char> power_off_;          // world: the node's zone has no power
+  std::vector<char> planned_off_;        // policy: the coordinator knew about the cut (state OFF)
+  std::vector<char> leaving_;            // policy: the node's zone loses power within the lead time
+  double last_activity_ = 0;             // last node state change or repair (trimming waits for quiet)
+  double last_trim_check_ = 0;
+  int busy_ops_ = 0;                     // running put/get: no trimming meanwhile
+  bool protected_logged_ = true;         // `protected` already reported for this lead window
+  double lead_started_ = -1;
+  double last_protected_seconds_ = -1;
+  int unprotected_at_cut_ = -1;          // chunks still without their staying copies at the last cut
+  double last_power_off_t_ = -1, last_power_on_t_ = -1;
+  uint64_t precopy_copies_ = 0, precopy_bytes_ = 0;  // repairs finished during a lead window
+  int trimmed_total_ = 0;
+  double unavail_seconds_ = 0;           // chunk-seconds with no powered copy
+  int cnt_unavail_ = 0;
   std::ofstream events_;
 
   // test hook: called before each upload batch is sent (used by faulttest)

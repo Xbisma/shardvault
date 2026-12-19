@@ -112,6 +112,12 @@ void handle_get(Node& n, const std::vector<uint8_t>& msg) {
   }
 }
 
+// Coordinator -> node: drop a surplus copy (trimming). No reply: a lost message only leaves a
+// harmless stray file, because the coordinator has already removed the node from the metadata.
+void handle_delete(Node& n, const std::vector<uint8_t>& msg) {
+  n.store.remove(get_hash(read_header(msg)));
+}
+
 // Coordinator -> this node (the source): push a copy of a chunk to node `req.reserved`.
 void handle_replicate(Node& n, const std::vector<uint8_t>& msg) {
   MsgHeader req = read_header(msg);
@@ -204,6 +210,9 @@ void run_storage_node(int rank, const std::string& data_dir) {
         break;
       case kTagGetChunk:
         handle_get(node, msg);
+        break;
+      case kTagDelete:
+        handle_delete(node, msg);
         break;
       case kTagReplicate:
         handle_replicate(node, msg);
