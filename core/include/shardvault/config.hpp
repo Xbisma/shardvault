@@ -30,6 +30,8 @@ constexpr int kMaxRepairAttempts = 3;
 
 // Pre-emptive replication lead time for the demo (Phase 3)
 constexpr int kPowerCutLeadTimeSec = 30;
+// Extra copies are trimmed only after this long without node state changes or repairs.
+constexpr double kTrimGraceSec = 10.0;
 
 // Zone of a storage-node rank: ranks 1-2 -> 0 (A), 3-4 -> 1 (B), 5-6 -> 2 (C).
 // Returns -1 for the coordinator.

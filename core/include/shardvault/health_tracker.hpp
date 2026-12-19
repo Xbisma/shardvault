@@ -29,6 +29,14 @@ class HealthTracker {
     return revived;
   }
 
+  // Planned power-off: the node is known to be gone, so it is marked dead at once (no
+  // 3 s wait). Returns true if it was alive. A later heartbeat revives it as usual.
+  bool set_dead(int rank) {
+    if (!valid(rank) || !alive_[rank]) return false;
+    alive_[rank] = false;
+    return true;
+  }
+
   // Marks nodes that have been silent for MORE than the timeout as dead and returns
   // the ranks that changed from alive to dead in this call.
   std::vector<int> check(double now) {

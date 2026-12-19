@@ -23,8 +23,10 @@ Full instructions: [docs/setup.md](docs/setup.md).
 .\scripts\build.ps1                        # build the C++ core (CMake + Ninja + g++ + MS-MPI)
 .\scripts\run_cluster.ps1                  # interactive shell: put / get / ls / status / selftest
 .\scripts\run_cluster.ps1 selftest 64      # 64 MB upload, download, corruption check
-.\scripts\test.ps1                         # all automated checks (about 40 s)
+.\scripts\test.ps1                         # all automated checks (about 3 min; -Quick skips the long MPI scenarios)
 .\scripts\demo_failure.ps1                 # watch a node crash, get detected and repaired
+.\scripts\demo_blackout.ps1               # watch a load-shedding blackout, with and without pre-copy
+.\scripts\cuttest.ps1                     # the same blackout with the feature off and on, compared
 
 cd dashboard\backend;  .\.venv\Scripts\python -m uvicorn app.main:app --reload   # :8000
 cd dashboard\frontend; npm run dev                                                # :5173
@@ -52,7 +54,7 @@ docs/         setup, architecture, protocol, decisions, testing, team, progress 
 
 ## Status
 
-Phases 0 (setup), 1 (chunking, 3-zone replication, W=2/R=2 quorum, SHA-256 integrity with OpenMP) and 2 (heartbeats, failure detection within 3 s, automatic repair) are done. Next: Phase 3, the load-shedding schedule and copying before a power cut. See [docs/team.md](docs/team.md#phases).
+Phases 0 (setup), 1 (chunking, 3-zone replication, W=2/R=2 quorum, SHA-256 integrity with OpenMP), 2 (heartbeats, failure detection within 3 s, automatic repair) and 3 (power zones, load-shedding schedule, copying chunks before a cut, trimming) are done. Next: Phase 4, the TCP bridge, API and dashboard. See [docs/team.md](docs/team.md#phases).
 
 ## Limitations (by design)
 

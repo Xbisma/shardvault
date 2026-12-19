@@ -49,6 +49,12 @@ class ChunkStore {
     return static_cast<bool>(in) || size == 0;
   }
 
+  // Deletes the chunk file. Returns true if a file was removed.
+  bool remove(const std::string& hash) {
+    std::error_code ec;
+    return std::filesystem::remove(path_for(hash), ec) && !ec;
+  }
+
   bool has(const std::string& hash) const { return std::filesystem::exists(path_for(hash)); }
 
   const std::filesystem::path& root() const { return root_; }

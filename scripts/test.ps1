@@ -1,4 +1,8 @@
-# Run every automated check: build, C++ unit tests, MPI selftest, backend tests.
+# Run every automated check: build, C++ unit tests, MPI scenarios, backend tests.
+#   .\scripts\test.ps1          everything (about 3 minutes)
+#   .\scripts\test.ps1 -Quick   skip the long MPI scenarios (faulttest and cuttest)
+[CmdletBinding()]
+param([switch]$Quick)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $env:Path = "C:\msys64\ucrt64\bin;C:\Program Files\Microsoft MPI\Bin;" + $env:Path
@@ -15,11 +19,18 @@ if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
 mpiexec -n 7 "$root\build\shardvault.exe" --data-dir $tmp selftest 16; if ($LASTEXITCODE -ne 0) { $fail++ }
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 
-Write-Host "`n== MPI faulttest (7 ranks: crashes, failure detection, automatic repair; about 20 s)"
-$tmp = Join-Path $env:TEMP "shardvault_faulttest"
-if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
-mpiexec -n 7 "$root\build\shardvault.exe" --data-dir $tmp faulttest 16; if ($LASTEXITCODE -ne 0) { $fail++ }
-Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+if ($Quick) {
+  Write-Host "`n(-Quick: faulttest and cuttest skipped)"
+} else {
+  Write-Host "`n== MPI faulttest (7 ranks: crashes, failure detection, automatic repair; about 20 s)"
+  $tmp = Join-Path $env:TEMP "shardvault_faulttest"
+  if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+  mpiexec -n 7 "$root\build\shardvault.exe" --data-dir $tmp faulttest 16; if ($LASTEXITCODE -ne 0) { $fail++ }
+  Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+
+  Write-Host "`n== MPI cuttest (power cut of zones B and C with pre-copy off and on, compared; about 90 s)"
+  & "$root\scripts\cuttest.ps1"; if ($LASTEXITCODE -ne 0) { $fail++ }
+}
 
 Write-Host "`n== Backend tests"
 Push-Location "$root\dashboard\backend"

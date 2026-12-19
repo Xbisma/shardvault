@@ -17,7 +17,7 @@ enum Tag : int {
   kTagPutAck = 2,     // N -> C : header only, status says if it was stored
   kTagGetChunk = 3,   // C -> N : header only (hash)
   kTagChunkData = 4,  // N -> C : header + data (or status != kOk and no data)
-  // 5 is reserved for DELETE (not implemented yet)
+  kTagDelete = 5,     // C -> N : header only (hash); the node deletes the file, no reply
   kTagHeartbeat = 6,    // N -> C : header only, every kHeartbeatIntervalMs
   kTagReplicate = 7,    // C -> N(source): copy chunk `hash` to node `reserved`
   kTagReplicaPush = 8,  // N(source) -> N(target): header + chunk bytes
