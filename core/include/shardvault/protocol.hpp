@@ -17,7 +17,19 @@ enum Tag : int {
   kTagPutAck = 2,     // N -> C : header only, status says if it was stored
   kTagGetChunk = 3,   // C -> N : header only (hash)
   kTagChunkData = 4,  // N -> C : header + data (or status != kOk and no data)
-  kTagShutdown = 9,   // C -> N : stop the node loop
+  // 5 is reserved for DELETE (not implemented yet)
+  kTagHeartbeat = 6,    // N -> C : header only, every kHeartbeatIntervalMs
+  kTagReplicate = 7,    // C -> N(source): copy chunk `hash` to node `reserved`
+  kTagReplicaPush = 8,  // N(source) -> N(target): header + chunk bytes
+  kTagShutdown = 9,     // C -> N : stop the node loop
+  kTagControl = 10,     // C -> N : header.status is a Control command
+  kTagReplicaAck = 11,  // N -> C : repair finished (status) or failed
+};
+
+// Simulated failures (header.status of a kTagControl message).
+enum Control : int32_t {
+  kCtlCrash = 1,    // stop answering and stop sending heartbeats
+  kCtlRestore = 2,  // behave normally again (chunks on disk are kept)
 };
 
 enum Status : int32_t {
@@ -53,6 +65,15 @@ inline MsgHeader make_header(const std::string& hash, uint32_t size, uint32_t se
   h.status = status;
   h.seq = seq;
   return h;
+}
+
+// header + payload in one buffer, ready for MPI_Send / MPI_Isend.
+inline std::vector<uint8_t> pack_message(const MsgHeader& h, const uint8_t* data = nullptr,
+                                         std::size_t size = 0) {
+  std::vector<uint8_t> msg(kHeaderSize + size);
+  std::memcpy(msg.data(), &h, kHeaderSize);
+  if (size) std::memcpy(msg.data() + kHeaderSize, data, size);
+  return msg;
 }
 
 // Receive one message of unknown length. `source` may be MPI_ANY_SOURCE.

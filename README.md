@@ -23,7 +23,8 @@ Full instructions: [docs/setup.md](docs/setup.md).
 .\scripts\build.ps1                        # build the C++ core (CMake + Ninja + g++ + MS-MPI)
 .\scripts\run_cluster.ps1                  # interactive shell: put / get / ls / status / selftest
 .\scripts\run_cluster.ps1 selftest 64      # 64 MB upload, download, corruption check
-.\scripts\test.ps1                         # all automated checks
+.\scripts\test.ps1                         # all automated checks (about 40 s)
+.\scripts\demo_failure.ps1                 # watch a node crash, get detected and repaired
 
 cd dashboard\backend;  .\.venv\Scripts\python -m uvicorn app.main:app --reload   # :8000
 cd dashboard\frontend; npm run dev                                                # :5173
@@ -51,7 +52,7 @@ docs/         setup, architecture, protocol, decisions, testing, team, progress 
 
 ## Status
 
-Phases 0 (setup) and 1 (chunking, 3-zone replication, W=2/R=2 quorum, SHA-256 integrity with OpenMP) are done. Next: Phase 2, heartbeats and automatic repair. See [docs/team.md](docs/team.md#phases).
+Phases 0 (setup), 1 (chunking, 3-zone replication, W=2/R=2 quorum, SHA-256 integrity with OpenMP) and 2 (heartbeats, failure detection within 3 s, automatic repair) are done. Next: Phase 3, the load-shedding schedule and copying before a power cut. See [docs/team.md](docs/team.md#phases).
 
 ## Limitations (by design)
 

@@ -15,6 +15,12 @@ if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
 mpiexec -n 7 "$root\build\shardvault.exe" --data-dir $tmp selftest 16; if ($LASTEXITCODE -ne 0) { $fail++ }
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 
+Write-Host "`n== MPI faulttest (7 ranks: crashes, failure detection, automatic repair; about 20 s)"
+$tmp = Join-Path $env:TEMP "shardvault_faulttest"
+if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+mpiexec -n 7 "$root\build\shardvault.exe" --data-dir $tmp faulttest 16; if ($LASTEXITCODE -ne 0) { $fail++ }
+Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+
 Write-Host "`n== Backend tests"
 Push-Location "$root\dashboard\backend"
 & .\.venv\Scripts\python -m pytest -q; if ($LASTEXITCODE -ne 0) { $fail++ }

@@ -1,6 +1,7 @@
 // ShardVault entry point. Start with:  mpiexec -n 7 build\shardvault.exe [options] [command...]
 //   options:  --data-dir <dir>   where chunks and metadata live (default: data)
 //             --threads <n>      OpenMP threads for hashing (default: all cores)
+//             --script <file>    run the commands in a file (one per line, # = comment)
 //   command:  put / get / ls / status / selftest ... (see 'help'); none = interactive shell
 #include <mpi.h>
 #include <omp.h>
@@ -26,11 +27,14 @@ int main(int argc, char** argv) {
   MPI_Comm_size(MPI_COMM_WORLD, &size);
 
   std::string data_dir = "data";
+  std::string script;
   std::vector<std::string> command;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     if (a == "--data-dir" && i + 1 < argc) {
       data_dir = argv[++i];
+    } else if (a == "--script" && i + 1 < argc) {
+      script = argv[++i];
     } else if (a == "--threads" && i + 1 < argc) {
       omp_set_num_threads(std::max(1, std::atoi(argv[++i])));
     } else {
@@ -48,7 +52,7 @@ int main(int argc, char** argv) {
     rc = 2;
   } else if (rank == kCoordinatorRank) {
     Coordinator coordinator(size, data_dir);
-    rc = coordinator.run(command);
+    rc = coordinator.run(command, script);
   } else {
     run_storage_node(rank, data_dir);
   }
