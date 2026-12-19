@@ -1,0 +1,60 @@
+# ShardVault
+
+**Cloud storage that gets ready _before_ the electricity goes.**
+
+*Design and Implementation of a Fault-Tolerant Distributed Cloud Storage System using MPI and OpenMP*
+CS-426L Parallel and Distributed Computing Lab, Air University
+
+ShardVault works like a small Google Drive spread over several computers. It cuts each file into
+1 MB chunks and keeps three copies of every chunk, one in each of three **power zones**.
+It also knows the **load-shedding schedule**: before a zone loses power, it copies that zone's chunks to nodes that will stay on.
+
+| | |
+|---|---|
+| **MPI** | 7 processes: 1 coordinator + 6 storage nodes. Chunks, acks, heartbeats and repairs are MPI messages. |
+| **OpenMP** | SHA-256 fingerprints of many chunks computed in parallel. |
+| **Dashboard** | React + FastAPI: upload/download, see nodes, crash a node, add a power cut. |
+
+## Quick start (Windows)
+
+Full instructions: [docs/setup.md](docs/setup.md).
+
+```powershell
+.\scripts\build.ps1          # build the C++ core (CMake + Ninja + g++ + MS-MPI)
+.\scripts\run_cluster.ps1    # mpiexec -n 7 build\shardvault.exe
+
+cd dashboard\backend;  .\.venv\Scripts\python -m uvicorn app.main:app --reload   # :8000
+cd dashboard\frontend; npm run dev                                                # :5173
+```
+
+## Repository layout
+
+```
+core/         C++17 MPI + OpenMP engine (coordinator, storage nodes)
+dashboard/    backend/ (FastAPI) and frontend/ (React + Vite)
+scripts/      build, run and benchmark scripts
+experiments/  benchmark results (CSV) and plots
+docs/         setup, architecture, protocol, decisions, testing, team, progress log
+```
+
+## Documentation
+
+- [Setup](docs/setup.md): tools and environment
+- [Architecture](docs/architecture.md): components, data flows, failure handling
+- [Protocol](docs/protocol.md): MPI messages, bridge JSON, REST API
+- [Decisions](docs/decisions.md): why things are the way they are
+- [Testing](docs/testing.md): experiments E1–E5 and results
+- [Team](docs/team.md): ownership and Git workflow
+- [Progress log](docs/progress-log.md): what was done, session by session
+
+## Status
+
+Phase 0 (setup) is done. Next: Phase 1, chunking + replication. See [docs/team.md](docs/team.md#phases).
+
+## Limitations (by design)
+
+- The power-cut schedule is typed in by hand (not downloaded from IESCO/LESCO).
+- The coordinator is a single point of failure; electing a new coordinator is future work.
+- At least one zone must have power.
+- No login and no encryption.
+- For the demo, all nodes run on one laptop; crashes and power cuts are simulated.

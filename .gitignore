@@ -1,0 +1,27 @@
+# Build output
+build/
+dist/
+*.exe
+*.obj
+*.o
+
+# Runtime chunk storage
+data/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Editors / OS
+.vs/
+*.swp
+Thumbs.db
+.DS_Store
+
+# Local secrets
+.env

@@ -1,0 +1,35 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "core: build",
+      "type": "shell",
+      "command": "powershell -ExecutionPolicy Bypass -File scripts/build.ps1",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$gcc"]
+    },
+    {
+      "label": "core: run cluster (7 ranks)",
+      "type": "shell",
+      "command": "powershell -ExecutionPolicy Bypass -File scripts/run_cluster.ps1",
+      "dependsOn": "core: build",
+      "problemMatcher": []
+    },
+    {
+      "label": "backend: run",
+      "type": "shell",
+      "command": "${workspaceFolder}/dashboard/backend/.venv/Scripts/python -m uvicorn app.main:app --reload --port 8000",
+      "options": { "cwd": "${workspaceFolder}/dashboard/backend" },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "frontend: dev",
+      "type": "shell",
+      "command": "npm run dev",
+      "options": { "cwd": "${workspaceFolder}/dashboard/frontend" },
+      "isBackground": true,
+      "problemMatcher": []
+    }
+  ]
+}
