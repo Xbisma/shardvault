@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <memory>
 #include <thread>
 
 #include "shardvault/chunk_store.hpp"
@@ -15,81 +16,207 @@ namespace shardvault {
 
 namespace {
 
-void send_reply(int tag, const MsgHeader& hdr, const uint8_t* data, std::size_t size) {
-  std::vector<uint8_t> msg(kHeaderSize + size);
-  std::memcpy(msg.data(), &hdr, kHeaderSize);
-  if (size) std::memcpy(msg.data() + kHeaderSize, data, size);
-  MPI_Send(msg.data(), static_cast<int>(msg.size()), MPI_BYTE, kCoordinatorRank, tag,
-           MPI_COMM_WORLD);
+using Clock = std::chrono::steady_clock;
+
+// All sends from a node are non-blocking. A blocking MPI_Send of a 1 MB chunk waits until the
+// receiver posts a matching receive; if two nodes pushed chunks to each other at the same time
+// (repairs), both would wait forever. Buffers stay alive until MPI reports completion.
+class AsyncSender {
+ public:
+  void send(int dest, int tag, std::vector<uint8_t>&& msg) {
+    Item it;
+    it.buf = std::make_unique<std::vector<uint8_t>>(std::move(msg));
+    MPI_Isend(it.buf->data(), static_cast<int>(it.buf->size()), MPI_BYTE, dest, tag,
+              MPI_COMM_WORLD, &it.req);
+    items_.push_back(std::move(it));
+  }
+
+  void reap() {
+    for (std::size_t i = 0; i < items_.size();) {
+      int done = 0;
+      MPI_Test(&items_[i].req, &done, MPI_STATUS_IGNORE);
+      if (done) {
+        items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(i));
+      } else {
+        ++i;
+      }
+    }
+  }
+
+  bool busy() const { return !items_.empty(); }
+
+  // Wait (bounded) for the remaining sends before the node exits.
+  void drain(double seconds) {
+    auto deadline = Clock::now() + std::chrono::duration<double>(seconds);
+    while (!items_.empty() && Clock::now() < deadline) {
+      reap();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
+ private:
+  struct Item {
+    MPI_Request req;
+    std::unique_ptr<std::vector<uint8_t>> buf;
+  };
+  std::vector<Item> items_;
+};
+
+struct Node {
+  int rank;
+  ChunkStore store;
+  AsyncSender out;
+  bool crashed = false;  // simulated failure: ignore everything, send no heartbeats
+};
+
+MsgHeader read_header(const std::vector<uint8_t>& msg) {
+  MsgHeader h;
+  std::memcpy(&h, msg.data(), kHeaderSize);
+  return h;
 }
 
-void handle_put(ChunkStore& store, const std::vector<uint8_t>& msg) {
-  MsgHeader req;
-  std::memcpy(&req, msg.data(), kHeaderSize);
+bool payload_ok(const std::vector<uint8_t>& msg, const MsgHeader& h) {
+  return msg.size() == kHeaderSize + h.size &&
+         sha256_hex(msg.data() + kHeaderSize, h.size) == get_hash(h);
+}
+
+void send_heartbeat(Node& n) {
+  n.out.send(kCoordinatorRank, kTagHeartbeat,
+             pack_message(make_header(std::string(kHashLen, '0'), 0, 0)));
+}
+
+// Coordinator -> node: store a chunk.
+void handle_put(Node& n, const std::vector<uint8_t>& msg) {
+  MsgHeader req = read_header(msg);
   int32_t status = kOk;
   if (msg.size() != kHeaderSize + req.size) {
     status = kIoError;  // truncated message
-  } else {
-    const uint8_t* payload = msg.data() + kHeaderSize;
-    // The node re-checks the fingerprint: never store bytes that do not match their id.
-    if (sha256_hex(payload, req.size) != get_hash(req)) {
-      status = kHashMismatch;
-    } else if (!store.put(get_hash(req), payload, req.size)) {
-      status = kIoError;
-    }
+  } else if (!payload_ok(msg, req)) {
+    status = kHashMismatch;  // never store bytes that do not match their id
+  } else if (!n.store.put(get_hash(req), msg.data() + kHeaderSize, req.size)) {
+    status = kIoError;
   }
-  MsgHeader ack = make_header(get_hash(req), 0, req.seq, status);
-  send_reply(kTagPutAck, ack, nullptr, 0);
+  n.out.send(kCoordinatorRank, kTagPutAck, pack_message(make_header(get_hash(req), 0, req.seq, status)));
 }
 
-void handle_get(const ChunkStore& store, const std::vector<uint8_t>& msg) {
-  MsgHeader req;
-  std::memcpy(&req, msg.data(), kHeaderSize);
+// Coordinator -> node: send a chunk back.
+void handle_get(Node& n, const std::vector<uint8_t>& msg) {
+  MsgHeader req = read_header(msg);
   std::vector<uint8_t> data;
-  if (store.get(get_hash(req), data)) {
+  if (n.store.get(get_hash(req), data)) {
     MsgHeader rep = make_header(get_hash(req), static_cast<uint32_t>(data.size()), req.seq, kOk);
-    send_reply(kTagChunkData, rep, data.data(), data.size());
+    n.out.send(kCoordinatorRank, kTagChunkData, pack_message(rep, data.data(), data.size()));
   } else {
-    MsgHeader rep = make_header(get_hash(req), 0, req.seq, kNotFound);
-    send_reply(kTagChunkData, rep, nullptr, 0);
+    n.out.send(kCoordinatorRank, kTagChunkData,
+               pack_message(make_header(get_hash(req), 0, req.seq, kNotFound)));
   }
+}
+
+// Coordinator -> this node (the source): push a copy of a chunk to node `req.reserved`.
+void handle_replicate(Node& n, const std::vector<uint8_t>& msg) {
+  MsgHeader req = read_header(msg);
+  const int target = static_cast<int>(req.reserved);
+  std::vector<uint8_t> data;
+  if (target > 0 && n.store.get(get_hash(req), data)) {
+    MsgHeader push = make_header(get_hash(req), static_cast<uint32_t>(data.size()), req.seq, kOk);
+    n.out.send(target, kTagReplicaPush, pack_message(push, data.data(), data.size()));
+  } else {
+    // Tell the coordinator right away so it can retry with another source.
+    n.out.send(kCoordinatorRank, kTagReplicaAck,
+               pack_message(make_header(get_hash(req), 0, req.seq, kNotFound)));
+  }
+}
+
+// Another node -> this node (the target): store a copy, then confirm to the coordinator.
+void handle_replica_push(Node& n, const std::vector<uint8_t>& msg) {
+  MsgHeader req = read_header(msg);
+  int32_t status = kOk;
+  if (msg.size() != kHeaderSize + req.size) {
+    status = kIoError;
+  } else if (!payload_ok(msg, req)) {
+    status = kHashMismatch;  // the source copy was damaged: the repair will be retried elsewhere
+  } else if (!n.store.put(get_hash(req), msg.data() + kHeaderSize, req.size)) {
+    status = kIoError;
+  }
+  n.out.send(kCoordinatorRank, kTagReplicaAck,
+             pack_message(make_header(get_hash(req), 0, req.seq, status)));
 }
 
 }  // namespace
 
 void run_storage_node(int rank, const std::string& data_dir) {
-  ChunkStore store(std::filesystem::path(data_dir) / ("node_" + std::to_string(rank)));
+  Node node{rank, ChunkStore(std::filesystem::path(data_dir) / ("node_" + std::to_string(rank))),
+            {}, false};
+
+  const auto hb_interval = std::chrono::milliseconds(kHeartbeatIntervalMs);
+  auto next_heartbeat = Clock::now();
 
   for (;;) {
+    node.out.reap();
+
+    if (!node.crashed && Clock::now() >= next_heartbeat) {
+      send_heartbeat(node);
+      next_heartbeat = Clock::now() + hb_interval;
+    }
+
     // Poll instead of a blocking MPI_Probe: MS-MPI busy-waits in blocking calls, and six
     // idle nodes spinning at 100% CPU would steal cores from the coordinator's OpenMP threads.
     MPI_Status st;
     int flag = 0;
-    MPI_Iprobe(kCoordinatorRank, MPI_ANY_TAG, MPI_COMM_WORLD, &flag, &st);
+    MPI_Iprobe(MPI_ANY_SOURCE, MPI_ANY_TAG, MPI_COMM_WORLD, &flag, &st);
     if (!flag) {
-      std::this_thread::sleep_for(std::chrono::microseconds(100));
+      // A large non-blocking send only advances while we call into MPI, so keep spinning
+      // (yield) while one is in flight; sleep only when the node is really idle.
+      if (node.out.busy()) {
+        std::this_thread::yield();
+      } else {
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+      }
       continue;
     }
 
     int count = 0;
     MPI_Get_count(&st, MPI_BYTE, &count);
     std::vector<uint8_t> msg(static_cast<std::size_t>(count));
-    MPI_Recv(msg.data(), count, MPI_BYTE, kCoordinatorRank, st.MPI_TAG, MPI_COMM_WORLD,
+    MPI_Recv(msg.data(), count, MPI_BYTE, st.MPI_SOURCE, st.MPI_TAG, MPI_COMM_WORLD,
              MPI_STATUS_IGNORE);
+    const int tag = st.MPI_TAG;
 
-    switch (st.MPI_TAG) {
+    if (tag == kTagShutdown) break;
+
+    if (tag == kTagControl && msg.size() >= kHeaderSize) {
+      MsgHeader h = read_header(msg);
+      if (h.status == kCtlCrash) {
+        node.crashed = true;
+      } else if (h.status == kCtlRestore) {
+        node.crashed = false;
+        next_heartbeat = Clock::now();  // announce ourselves immediately
+      }
+      continue;
+    }
+
+    if (node.crashed) continue;  // a crashed node reads and ignores everything else
+    if (msg.size() < kHeaderSize) continue;
+
+    switch (tag) {
       case kTagPutChunk:
-        if (msg.size() >= kHeaderSize) handle_put(store, msg);
+        handle_put(node, msg);
         break;
       case kTagGetChunk:
-        if (msg.size() >= kHeaderSize) handle_get(store, msg);
+        handle_get(node, msg);
         break;
-      case kTagShutdown:
-        return;
+      case kTagReplicate:
+        handle_replicate(node, msg);
+        break;
+      case kTagReplicaPush:
+        handle_replica_push(node, msg);
+        break;
       default:
-        std::fprintf(stderr, "node %d: unknown tag %d\n", rank, st.MPI_TAG);
+        std::fprintf(stderr, "node %d: unknown tag %d\n", rank, tag);
     }
   }
+
+  node.out.drain(2.0);
 }
 
 }  // namespace shardvault
