@@ -16,6 +16,8 @@ find_package(OpenMP REQUIRED COMPONENTS CXX)
 
 add_executable(shardvault
   src/main.cpp
+  src/coordinator.cpp
+  src/storage_node.cpp
 )
 
 target_include_directories(shardvault PRIVATE
@@ -33,3 +35,14 @@ target_compile_options(shardvault PRIVATE -Wall -Wextra)
 
 # Put the exe directly in the build dir (build/shardvault.exe)
 set_target_properties(shardvault PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+
+# ---- Unit tests (no MPI needed): ctest --test-dir build --output-on-failure
+enable_testing()
+foreach(t test_sha256 test_chunk_store)
+  add_executable(${t} tests/${t}.cpp)
+  target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(${t} PRIVATE OpenMP::OpenMP_CXX)
+  target_compile_options(${t} PRIVATE -Wall -Wextra)
+  set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+  add_test(NAME ${t} COMMAND ${t})
+endforeach()

@@ -20,8 +20,10 @@ It also knows the **load-shedding schedule**: before a zone loses power, it copi
 Full instructions: [docs/setup.md](docs/setup.md).
 
 ```powershell
-.\scripts\build.ps1          # build the C++ core (CMake + Ninja + g++ + MS-MPI)
-.\scripts\run_cluster.ps1    # mpiexec -n 7 build\shardvault.exe
+.\scripts\build.ps1                        # build the C++ core (CMake + Ninja + g++ + MS-MPI)
+.\scripts\run_cluster.ps1                  # interactive shell: put / get / ls / status / selftest
+.\scripts\run_cluster.ps1 selftest 64      # 64 MB upload, download, corruption check
+.\scripts\test.ps1                         # all automated checks
 
 cd dashboard\backend;  .\.venv\Scripts\python -m uvicorn app.main:app --reload   # :8000
 cd dashboard\frontend; npm run dev                                                # :5173
@@ -49,7 +51,7 @@ docs/         setup, architecture, protocol, decisions, testing, team, progress 
 
 ## Status
 
-Phase 0 (setup) is done. Next: Phase 1, chunking + replication. See [docs/team.md](docs/team.md#phases).
+Phases 0 (setup) and 1 (chunking, 3-zone replication, W=2/R=2 quorum, SHA-256 integrity with OpenMP) are done. Next: Phase 2, heartbeats and automatic repair. See [docs/team.md](docs/team.md#phases).
 
 ## Limitations (by design)
 
