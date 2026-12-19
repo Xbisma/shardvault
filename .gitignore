@@ -25,3 +25,8 @@ Thumbs.db
 
 # Local secrets
 .env
+
+# docs
+docs/plans/*.md
+docs/
+CLAUDE.md
