@@ -38,7 +38,7 @@ set_target_properties(shardvault PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BIN
 
 # ---- Unit tests (no MPI needed): ctest --test-dir build --output-on-failure
 enable_testing()
-foreach(t test_sha256 test_chunk_store)
+foreach(t test_sha256 test_chunk_store test_health_tracker test_repair_planner)
   add_executable(${t} tests/${t}.cpp)
   target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(${t} PRIVATE OpenMP::OpenMP_CXX)

@@ -22,6 +22,12 @@ constexpr int kBatchChunks = 32;                  // chunks in flight per batch 
 constexpr int kHeartbeatIntervalMs = 1000;
 constexpr int kHeartbeatTimeoutMs = 3000;
 
+// Timeouts and repair (Phase 2)
+constexpr int kRequestTimeoutMs = 2000;    // max silence while waiting for replies to a request
+constexpr int kRepairTimeoutMs = 5000;     // a repair that takes longer is retried
+constexpr int kMaxConcurrentRepairs = 4;
+constexpr int kMaxRepairAttempts = 3;
+
 // Pre-emptive replication lead time for the demo (Phase 3)
 constexpr int kPowerCutLeadTimeSec = 30;
 
