@@ -1,12 +1,19 @@
-// Phase 0 hello-world: checks that MPI (7 ranks) and OpenMP both work.
-// Run: mpiexec -n 7 build\shardvault.exe
+// ShardVault entry point. Start with:  mpiexec -n 7 build\shardvault.exe [options] [command...]
+//   options:  --data-dir <dir>   where chunks and metadata live (default: data)
+//             --threads <n>      OpenMP threads for hashing (default: all cores)
+//   command:  put / get / ls / status / selftest ... (see 'help'); none = interactive shell
 #include <mpi.h>
 #include <omp.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "shardvault/config.hpp"
+#include "shardvault/coordinator.hpp"
+#include "shardvault/storage_node.hpp"
 
 using namespace shardvault;
 
@@ -18,34 +25,34 @@ int main(int argc, char** argv) {
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);
 
-  if (rank == kCoordinatorRank && size != kNumStorageNodes + 1) {
-    std::printf("[warn] expected %d processes, got %d\n", kNumStorageNodes + 1, size);
+  std::string data_dir = "data";
+  std::vector<std::string> command;
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    if (a == "--data-dir" && i + 1 < argc) {
+      data_dir = argv[++i];
+    } else if (a == "--threads" && i + 1 < argc) {
+      omp_set_num_threads(std::max(1, std::atoi(argv[++i])));
+    } else {
+      command.push_back(a);
+    }
   }
 
-  // Each node reports to the coordinator: it sends its zone id.
-  if (rank != kCoordinatorRank) {
-    int zone = zone_of(rank);
-    MPI_Send(&zone, 1, MPI_INT, kCoordinatorRank, 0, MPI_COMM_WORLD);
+  int rc = 0;
+  if (size < 2) {
+    if (rank == kCoordinatorRank) std::fprintf(stderr, "need at least 2 processes (1 coordinator + 1 node)\n");
+    rc = 2;
+  } else if (size > kNumStorageNodes + 1) {
+    if (rank == kCoordinatorRank)
+      std::fprintf(stderr, "at most %d processes are supported\n", kNumStorageNodes + 1);
+    rc = 2;
+  } else if (rank == kCoordinatorRank) {
+    Coordinator coordinator(size, data_dir);
+    rc = coordinator.run(command);
   } else {
-    std::printf("rank 0: coordinator (MPI thread level %d)\n", provided);
-    for (int src = 1; src < size; ++src) {
-      int zone = -1;
-      MPI_Recv(&zone, 1, MPI_INT, src, 0, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
-      std::printf("rank %d: storage node, zone %c\n", src, zone_name(zone));
-    }
-
-    int threads = 0;
-#pragma omp parallel
-    {
-#pragma omp single
-      threads = omp_get_num_threads();
-    }
-    std::printf("OpenMP: %d threads available on coordinator (max %d)\n", threads,
-                omp_get_max_threads());
-    std::fflush(stdout);
+    run_storage_node(rank, data_dir);
   }
 
-  MPI_Barrier(MPI_COMM_WORLD);
   MPI_Finalize();
-  return 0;
+  return rc;
 }

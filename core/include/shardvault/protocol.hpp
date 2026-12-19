@@ -1,0 +1,70 @@
+// MPI message layout between the coordinator and the storage nodes.
+// See docs/protocol.md. Every message is one MPI_BYTE message:
+//   [MsgHeader (80 bytes)] [payload: header.size bytes, only for PUT_CHUNK / CHUNK_DATA]
+#pragma once
+
+#include <mpi.h>
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace shardvault {
+
+enum Tag : int {
+  kTagPutChunk = 1,   // C -> N : store this chunk (header + data)
+  kTagPutAck = 2,     // N -> C : header only, status says if it was stored
+  kTagGetChunk = 3,   // C -> N : header only (hash)
+  kTagChunkData = 4,  // N -> C : header + data (or status != kOk and no data)
+  kTagShutdown = 9,   // C -> N : stop the node loop
+};
+
+enum Status : int32_t {
+  kOk = 0,
+  kNotFound = 1,
+  kHashMismatch = 2,
+  kIoError = 3,
+};
+
+constexpr int kHashLen = 64;  // SHA-256 as hex
+
+struct MsgHeader {
+  char hash[kHashLen];  // chunk id = SHA-256 hex of its bytes (not null-terminated)
+  uint32_t size;        // payload bytes that follow the header
+  int32_t status;       // Status (replies); 0 in requests
+  uint32_t seq;         // request id chosen by the coordinator, echoed in the reply
+  uint32_t reserved;
+};
+constexpr std::size_t kHeaderSize = sizeof(MsgHeader);
+static_assert(sizeof(MsgHeader) == 80, "MsgHeader must be 80 bytes");
+
+inline void set_hash(MsgHeader& h, const std::string& hex) {
+  std::memcpy(h.hash, hex.data(), kHashLen);
+}
+inline std::string get_hash(const MsgHeader& h) { return std::string(h.hash, kHashLen); }
+
+inline MsgHeader make_header(const std::string& hash, uint32_t size, uint32_t seq,
+                             int32_t status = kOk) {
+  MsgHeader h;
+  std::memset(&h, 0, sizeof(h));
+  set_hash(h, hash);
+  h.size = size;
+  h.status = status;
+  h.seq = seq;
+  return h;
+}
+
+// Receive one message of unknown length. `source` may be MPI_ANY_SOURCE.
+// Returns the raw bytes; `st` tells the actual source.
+inline std::vector<uint8_t> recv_message(int source, int tag, MPI_Status* st) {
+  MPI_Probe(source, tag, MPI_COMM_WORLD, st);
+  int count = 0;
+  MPI_Get_count(st, MPI_BYTE, &count);
+  std::vector<uint8_t> msg(static_cast<std::size_t>(count));
+  MPI_Recv(msg.data(), count, MPI_BYTE, st->MPI_SOURCE, st->MPI_TAG, MPI_COMM_WORLD,
+           MPI_STATUS_IGNORE);
+  return msg;
+}
+
+}  // namespace shardvault

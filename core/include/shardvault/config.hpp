@@ -16,6 +16,7 @@ constexpr std::size_t kChunkSize = 1024 * 1024;  // 1 MB
 constexpr int kReplicationFactor = 3;             // N
 constexpr int kWriteQuorum = 2;                   // W
 constexpr int kReadQuorum = 2;                    // R  (R + W > N)
+constexpr int kBatchChunks = 32;                  // chunks in flight per batch (32 MB)
 
 // Failure detection (Phase 2)
 constexpr int kHeartbeatIntervalMs = 1000;
