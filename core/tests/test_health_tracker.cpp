@@ -51,6 +51,25 @@ int main() {
     expect(p.heartbeat(2, 201.0) && p.alive(2), "a later heartbeat revives it");
   }
 
+  {  // the coordinator itself was blind for a while (machine stall): forgive() restarts the clocks
+    HealthTracker f(4, 3.0);
+    f.start(0.0);
+    f.heartbeat(1, 1.0);
+    f.heartbeat(2, 1.0);
+    f.heartbeat(3, 1.0);
+    f.set_dead(3);                 // already dead before the stall
+    f.forgive(11.0);               // nobody could be heard for 10 s
+    expect(f.check(11.1).empty(), "after a stall nobody is declared dead");
+    expect(f.alive(1) && f.alive(2) && !f.alive(3), "forgive does not revive a dead node");
+    f.heartbeat(1, 12.0);          // node 1 speaks again, node 2 stays silent
+    expect(f.check(14.0).empty(), "silent for 3.0 s after the stall: still alive");
+    auto d = f.check(14.1);
+    expect(d.size() == 1 && d[0] == 2, "a node that stays silent 3.1 s after the stall still dies");
+    expect(f.alive(1), "the node that spoke again stays alive");
+    f.forgive(5.0);                // a time in the past never moves a clock backwards
+    expect(f.age(1, 14.1) > 2.0 && f.age(1, 14.1) < 2.2, "forgive never makes last-seen older");
+  }
+
   std::printf(failures ? "%d test(s) FAILED\n" : "all tests passed\n", failures);
   return failures ? 1 : 0;
 }

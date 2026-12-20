@@ -21,6 +21,9 @@ constexpr int kBatchChunks = 32;                  // chunks in flight per batch 
 // Failure detection (Phase 2)
 constexpr int kHeartbeatIntervalMs = 1000;
 constexpr int kHeartbeatTimeoutMs = 3000;
+// If the coordinator did not look for the messages for longer than this (half the timeout), the silence it
+// measures is its own (Phase 5b): the nodes get a fresh timeout instead of being declared dead.
+constexpr double kStallGapSec = kHeartbeatTimeoutMs / 2000.0;
 
 // Timeouts and repair (Phase 2)
 constexpr int kRequestTimeoutMs = 2000;    // max silence while waiting for replies to a request

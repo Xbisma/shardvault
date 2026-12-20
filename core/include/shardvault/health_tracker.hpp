@@ -50,6 +50,14 @@ class HealthTracker {
     return died;
   }
 
+  // The coordinator itself was not looking (machine stall, long block): the silence it measured is its
+  // own blindness, not the nodes'. Every live node gets a fresh timeout from `now`; dead nodes stay dead
+  // and a clock never moves backwards.
+  void forgive(double now) {
+    for (std::size_t r = 1; r < alive_.size(); ++r)
+      if (alive_[r] && last_seen_[r] < now) last_seen_[r] = now;
+  }
+
   bool alive(int rank) const { return valid(rank) && alive_[rank]; }
   double age(int rank, double now) const { return valid(rank) ? now - last_seen_[rank] : 0.0; }
   int world_size() const { return static_cast<int>(alive_.size()); }

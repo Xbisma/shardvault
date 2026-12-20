@@ -27,8 +27,6 @@ Thumbs.db
 .env
 
 # docs
-docs/plans/*.md
-docs/
 CLAUDE.md
 
 # experiment console logs (Phase 5)

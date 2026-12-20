@@ -410,6 +410,9 @@ std::vector<int> Coordinator::place_chunk(std::vector<uint64_t>& pending) {
 
 void Coordinator::poll_events() {
   const double t = now();
+  cur_poll_gap_ = last_poll_t_ < 0 ? 0.0 : t - last_poll_t_;  // how long the coordinator was not looking
+  max_poll_gap_ = std::max(max_poll_gap_, cur_poll_gap_);
+  last_poll_t_ = t;
 
   for (;;) {  // heartbeats
     int flag = 0;
@@ -425,6 +428,13 @@ void Coordinator::poll_events() {
 
   poll_power(t);
 
+  // A long gap since the last look means the coordinator (or the whole machine) was frozen: the nodes were
+  // frozen too and could not send a heartbeat. Give them a fresh timeout instead of declaring all of them dead.
+  if (cur_poll_gap_ > kStallGapSec) {
+    tracker_.forgive(t);
+    ++stalls_;
+    log_event("coordinator_stall", -1, "gap=" + fmt(cur_poll_gap_, 2) + "s");
+  }
   for (int r : tracker_.check(t)) on_node_dead(r, t);
 
   bool acked = false;
@@ -491,7 +501,8 @@ void Coordinator::cancel_repairs_of(int rank) {
 }
 
 void Coordinator::on_node_dead(int rank, double t) {
-  log_event("node_dead", rank, "");
+  log_event("node_dead", rank,
+            "silent=" + fmt(tracker_.age(rank, t), 2) + "s poll_gap=" + fmt(cur_poll_gap_, 2) + "s");
   note("node " + std::to_string(rank) + " (zone " + zone_name(zone_of(rank)) +
        ") is DEAD: no heartbeat for more than " + fmt(kHeartbeatTimeoutMs / 1000.0, 0) + " s");
   cancel_repairs_of(rank);
@@ -844,6 +855,17 @@ bool Coordinator::put_file(const std::string& path, const std::string& name, Put
     std::vector<int> replicas;
   };
   std::vector<Staged> staged;  // committed only when the whole upload succeeds
+  // Every copy sent to a node before the commit. If the upload fails they are stray files nobody knows
+  // about, so the guard deletes them again (Phase 5b).
+  std::vector<std::pair<std::string, int>> strays;
+  struct StrayGuard {
+    Coordinator* self;
+    std::vector<std::pair<std::string, int>>* list;
+    bool committed;
+    ~StrayGuard() {
+      if (!committed && !list->empty()) self->discard_strays(*list);
+    }
+  } stray_guard{this, &strays, false};
 
   for (std::size_t first = 0; first < total; first += kBatchChunks, ++batch_index) {
     const int n = static_cast<int>(std::min<std::size_t>(kBatchChunks, total - first));
@@ -898,6 +920,7 @@ bool Coordinator::put_file(const std::string& path, const std::string& name, Put
                   MPI_COMM_WORLD, &req);
         reqs.push_back(req);
         ++expected_acks;
+        strays.emplace_back(hashes[i], r);
       }
     }
 
@@ -942,6 +965,7 @@ bool Coordinator::put_file(const std::string& path, const std::string& name, Put
     for (int r : s.replicas) add_replica(s.hash, r);
     fm.chunks.push_back(s.hash);
   }
+  stray_guard.committed = true;  // the copies are known now
   const double elapsed = MPI_Wtime() - t_start;
   const std::size_t nchunks = fm.chunks.size();
   files_[name] = std::move(fm);
@@ -1227,6 +1251,26 @@ void Coordinator::print_health() {
 // Removes a file. Chunks that no other file uses are forgotten and their holders that are up get a
 // DELETE. The metadata changes first (as in trimming, D-023): a node that is down or a DELETE that
 // is lost only leaves a harmless stray file, never a missing copy.
+// Phase 5b: an upload that fails (write quorum lost, node died) must not leave chunk files behind that the
+// metadata never heard of. Messages to one node arrive in order, so a DELETE is handled after the PUT it undoes.
+// A copy the metadata does know (the same chunk in another file) is kept. Nodes that are down keep a harmless
+// stray file, as with delete (D-030).
+void Coordinator::discard_strays(const std::vector<std::pair<std::string, int>>& strays) {
+  std::set<std::pair<std::string, int>> seen;
+  int sent = 0;
+  for (const auto& [hash, rank] : strays) {
+    if (!seen.insert({hash, rank}).second) continue;
+    auto ci = chunks_.find(hash);
+    if (ci != chunks_.end() &&
+        std::find(ci->second.replicas.begin(), ci->second.replicas.end(), rank) != ci->second.replicas.end())
+      continue;
+    MsgHeader hd = make_header(hash, 0, 0);
+    MPI_Send(&hd, static_cast<int>(kHeaderSize), MPI_BYTE, rank, kTagDelete, MPI_COMM_WORLD);
+    ++sent;
+  }
+  log_event("upload_discarded", -1, "copies_removed=" + std::to_string(sent));
+}
+
 bool Coordinator::delete_file(const std::string& name, int& chunks_freed) {
   chunks_freed = 0;
   auto it = files_.find(name);
@@ -1813,6 +1857,60 @@ int Coordinator::faulttest(int megabytes) {
          "repair: every chunk of fault_d.bin back to 3 live copies (" + fmt(rt, 1) + " s)");
   report(restore_and_wait({5}), "node 5 restored");
 
+  // ---- 5. the whole machine freezes for a few seconds (Phase 5b, found by experiment E3)
+  std::printf("-- 5. the machine stalls for 5 s (every process is frozen): nobody may be declared dead\n");
+  {
+    const double t = now();
+    const int dead_before = static_cast<int>(
+        std::count_if(event_ring_.begin(), event_ring_.end(), [](const EventRec& e) { return e.event == "node_dead"; }));
+    // What the coordinator sees after a freeze: its previous look was 5 s ago and every node's last
+    // heartbeat is 5 s old (nobody could send one while frozen).
+    for (int r = 1; r < world_size_; ++r) tracker_.heartbeat(r, t - 5.0);
+    last_poll_t_ = t - 5.0;
+    poll_events();
+    const int dead_after = static_cast<int>(
+        std::count_if(event_ring_.begin(), event_ring_.end(), [](const EventRec& e) { return e.event == "node_dead"; }));
+    report(dead_after == dead_before && all_alive(every_node),
+           "no node was declared dead because of the stall (" + std::to_string(dead_after - dead_before) +
+               " false deaths)");
+    const bool logged = std::any_of(event_ring_.begin(), event_ring_.end(),
+                                    [](const EventRec& e) { return e.event == "coordinator_stall"; });
+    report(logged, "the stall was logged as coordinator_stall");
+    // A real crash right after is still found (the guard only forgives the silence before the stall).
+    const double d2 = crash_and_detect({2});
+    report(d2 >= 1.5 && d2 <= 4.5, "a real crash after the stall is still detected (" + fmt(d2, 1) + " s)");
+    report(restore_and_wait({2}), "node 2 restored");
+  }
+
+  // ---- 6. a failed upload leaves nothing behind (Phase 5b, found by experiment E3)
+  std::printf("-- 6. an upload fails halfway (zones B and C die): no stray chunk files may stay on the live nodes\n");
+  {
+    const std::string src_e = (tmp / "fault_e.src").string();
+    write_random_file(src_e, 40 * kChunkSize + 99, 46);  // two batches, bytes unlike every other file
+    wait_repaired();
+    before_batch_hook_ = [&](std::size_t batch) {
+      if (batch == 1)
+        for (int r : {3, 4, 5, 6}) crash_node(r);
+    };
+    const bool fail_ok = !put_file(src_e, "fault_e.bin");
+    before_batch_hook_ = nullptr;
+    report(fail_ok && !files_.count("fault_e.bin"), "the upload is refused (write quorum lost) and nothing is committed");
+    wait_until([] { return false; }, 0.4);  // let the DELETE messages reach the nodes
+    int strays = 0;
+    for (int r : {1, 2}) {
+      std::error_code ec;
+      const fs::path dir = fs::path(data_dir_) / ("node_" + std::to_string(r));
+      for (const auto& e : fs::directory_iterator(dir, ec)) {
+        if (e.path().extension() != ".chunk") continue;
+        if (!chunks_.count(e.path().stem().string())) ++strays;  // a file the metadata does not know
+      }
+    }
+    report(strays == 0, "no chunk file unknown to the metadata on nodes 1 and 2 (" + std::to_string(strays) + " strays)");
+    report(restore_and_wait({3, 4, 5, 6}), "zones B and C restored");
+    wait_repaired();
+    std::remove(src_e.c_str());
+  }
+
   std::printf("final state:\n");
   print_health();
   std::remove(src_a.c_str());
@@ -1983,6 +2081,8 @@ int Coordinator::cuttest(bool precopy_on, int megabytes, double cut_s, double le
   // Baseline of the counters, then schedule the blackout.
   wait_until([&] { return fully_repaired(); }, 5.0);
   poll_events();
+  max_poll_gap_ = 0;
+  stalls_ = 0;
   const double risk0 = at_risk_seconds_, unavail0 = unavail_seconds_, under0 = under_full_seconds_;
   const uint64_t pc_copies0 = precopy_copies_, pc_bytes0 = precopy_bytes_;
   const int repairs0 = repairs_done_, trim0 = trimmed_total_;
@@ -2080,12 +2180,14 @@ int Coordinator::cuttest(bool precopy_on, int megabytes, double cut_s, double le
   std::printf("RESULT mode=%s chunks=%d at_risk_chunk_s=%.2f unavail_chunk_s=%.2f under3_chunk_s=%.2f "
               "probes=%d probes_ok=%d probe_degraded=%d probe_timeouts=%d probe_failed=%d "
               "lat_avg_ms=%.0f lat_max_ms=%.0f precopy_copies=%llu precopy_mb=%.1f repair_copies=%d "
-              "trimmed=%d protected_s=%.2f unprotected_at_cut=%d mb=%d cut_s=%.0f lead_s=%.0f start_s=%.0f\n",
+              "trimmed=%d protected_s=%.2f unprotected_at_cut=%d mb=%d cut_s=%.0f lead_s=%.0f start_s=%.0f "
+              "max_poll_gap_s=%.2f stalls=%d\n",
               precopy_on ? "on" : "off", nchunks, risk, unavail, under, pr.n, pr.ok, pr.degraded,
               pr.timeouts, pr.failed, pr.n ? 1000.0 * pr.lat_sum / pr.n : 0.0, 1000.0 * pr.lat_max,
               (unsigned long long)(precopy_copies_ - pc_copies0),
               mb(double(precopy_bytes_ - pc_bytes0)), repairs_done_ - repairs0, trimmed_total_ - trim0,
-              last_protected_seconds_, unprotected_at_cut_, megabytes, kDuration, kLead, kStartIn);
+              last_protected_seconds_, unprotected_at_cut_, megabytes, kDuration, kLead, kStartIn,
+              max_poll_gap_, stalls_);
 
   schedule_.remove(cut_b);
   schedule_.remove(cut_c);
@@ -2135,10 +2237,11 @@ int Coordinator::bench(int megabytes, int runs) {
     wait_until([] { return false; }, 0.3);  // let the DELETEs reach the nodes
     if (!put_ok || !get_ok) ++failed;
     std::printf("RESULT run=%d nodes=%d replicas=%d threads=%d mb=%d ok=%d put_s=%.3f put_mbps=%.1f "
-                "hash_s=%.3f get_s=%.3f get_mbps=%.1f disk_mb=%.1f\n",
+                "hash_s=%.3f get_s=%.3f get_mbps=%.1f disk_mb=%.1f max_poll_gap_s=%.2f\n",
                 run, nodes, copies, omp_get_max_threads(), megabytes, put_ok && get_ok ? 1 : 0, ps.seconds,
                 ps.seconds > 0 ? megabytes / ps.seconds : 0.0, ps.hash_seconds, gs.seconds,
-                gs.seconds > 0 ? megabytes / gs.seconds : 0.0, disk);
+                gs.seconds > 0 ? megabytes / gs.seconds : 0.0, disk, max_poll_gap_);
+    max_poll_gap_ = 0;
     std::fflush(stdout);
   }
   std::remove(src.c_str());
