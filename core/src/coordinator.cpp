@@ -352,7 +352,7 @@ int Coordinator::powered_count(const ChunkInfo& c) const {
 }
 
 int Coordinator::count_unprotected() const {
-  const int desired = desired_copies(node_views(), kReplicationFactor);
+  const int desired = desired_copies(node_views(), replicas_);
   int n = 0;
   for (const auto& kv : chunks_)
     if (live_count(kv.second) < desired) ++n;
@@ -360,7 +360,7 @@ int Coordinator::count_unprotected() const {
 }
 
 int Coordinator::unrepaired_chunks() const {
-  const int desired = desired_copies(node_views(), kReplicationFactor);
+  const int desired = desired_copies(node_views(), replicas_);
   int n = 0;
   for (const auto& kv : chunks_)
     if (up_count(kv.second) >= 1 && live_count(kv.second) < desired) ++n;
@@ -383,14 +383,16 @@ std::vector<int> Coordinator::place_chunk(std::vector<uint64_t>& pending) {
       if (zone_of(r) != z || !usable(r)) continue;
       if (best < 0 || load(r) < load(best)) best = r;
     }
-    if (best >= 0) {
-      targets.push_back(best);
-      pending[static_cast<std::size_t>(best)]++;
-    }
+    if (best >= 0) targets.push_back(best);
   }
+  // With fewer copies than zones (--replicas 1 or 2, Phase 5) keep the least-loaded zones.
+  std::stable_sort(targets.begin(), targets.end(), [&](int a, int b) { return load(a) < load(b); });
+  if (targets.size() > static_cast<std::size_t>(replicas_)) targets.resize(static_cast<std::size_t>(replicas_));
+  std::sort(targets.begin(), targets.end());
+  for (int r : targets) pending[static_cast<std::size_t>(r)]++;
   int n_usable = 0;
   for (int r = 1; r < world_size_; ++r) n_usable += usable(r) ? 1 : 0;
-  const std::size_t want = static_cast<std::size_t>(std::min(kReplicationFactor, n_usable));
+  const std::size_t want = static_cast<std::size_t>(std::min(replicas_, n_usable));
   while (targets.size() < want) {
     int best = -1;
     for (int r = 1; r < world_size_; ++r) {
@@ -623,7 +625,7 @@ void Coordinator::trim_tick(double t) {
   if (t - last_activity_ < kTrimGraceSec) return;
 
   std::vector<NodeView> view = node_views();
-  const int desired = desired_copies(view, kReplicationFactor);
+  const int desired = desired_copies(view, replicas_);
   int trimmed = 0;
   for (auto& kv : chunks_) {
     ChunkInfo& ci = kv.second;
@@ -693,7 +695,7 @@ void Coordinator::repair_tick(double t) {
   }
 
   std::vector<NodeView> view = node_views();
-  const int desired = desired_copies(view, kReplicationFactor);
+  const int desired = desired_copies(view, replicas_);
 
   std::map<std::string, std::vector<int>> inflight;
   for (const auto& kv : repairs_) inflight[kv.second.hash].push_back(kv.second.target);
@@ -772,7 +774,7 @@ void Coordinator::update_metrics(double t) {
   // would be hidden, and experiment E1 could not compare the two policies fairly.
   for (const auto& kv : chunks_) {
     const int p = powered_count(kv.second);
-    if (p < kReplicationFactor) ++cnt_under_full_;
+    if (p < replicas_) ++cnt_under_full_;
     if (p < 2) ++cnt_at_risk_;
     if (p < 1) ++cnt_unavail_;
   }
@@ -816,7 +818,7 @@ void Coordinator::restore_node(int rank) {
 
 // ================================================================ PUT
 
-bool Coordinator::put_file(const std::string& path, const std::string& name) {
+bool Coordinator::put_file(const std::string& path, const std::string& name, PutStats* stats) {
   BusyGuard busy(busy_ops_);
   std::ifstream in(path, std::ios::binary | std::ios::ate);
   if (!in) {
@@ -950,6 +952,7 @@ bool Coordinator::put_file(const std::string& path, const std::string& name) {
               elapsed > 0 ? mb(double(size)) / elapsed : 0.0, hash_time, omp_get_max_threads());
   if (timeouts > 0) std::printf(", %d copy/copies did not answer in time", timeouts);
   std::printf("\n");
+  if (stats) *stats = PutStats{elapsed, hash_time, timeouts, nchunks};
   return true;
 }
 
@@ -1178,7 +1181,7 @@ void Coordinator::print_health() {
   int full = 0, two = 0, one = 0, zero = 0;
   for (const auto& kv : chunks_) {
     const int live = live_count(kv.second);
-    if (live >= kReplicationFactor) ++full;
+    if (live >= replicas_) ++full;
     else if (live == 2) ++two;
     else if (live == 1) ++one;
     else ++zero;
@@ -1187,7 +1190,7 @@ void Coordinator::print_health() {
   std::printf("nodes up: %d of %d (%d will stay on)    unique chunks: %zu\n", up_nodes,
               world_size_ - 1, staying_n, chunks_.size());
   std::printf("copies that will stay on (nodes alive and not leaving):\n");
-  std::printf("  chunks with %d+ copies : %d\n", kReplicationFactor, full);
+  std::printf("  chunks with %d+ copies : %d\n", replicas_, full);
   std::printf("  chunks with 2 copies  : %d\n", two);
   std::printf("  chunks with 1 copy    : %d   (at risk)\n", one);
   std::printf("  chunks with 0 copies  : %d   (every holder is leaving, down or off)\n", zero);
@@ -1212,7 +1215,7 @@ void Coordinator::print_health() {
               (unsigned long long)precopy_copies_, mb(double(precopy_bytes_)), trimmed_total_);
   std::printf("chunk-seconds (physical state of the nodes): below %d powered copies %.1f, below 2: "
               "%.1f, with none: %.1f\n",
-              kReplicationFactor, under_full_seconds_, at_risk_seconds_, unavail_seconds_);
+              replicas_, under_full_seconds_, at_risk_seconds_, unavail_seconds_);
   if (last_recovery_seconds_ >= 0)
     std::printf("last full recovery: %.1f s after the failure\n", last_recovery_seconds_);
   else
@@ -1357,7 +1360,7 @@ json Coordinator::health_json() const {
   int full = 0, two = 0, one = 0, zero = 0;
   for (const auto& kv : chunks_) {
     const int live = live_count(kv.second);
-    if (live >= kReplicationFactor) ++full;
+    if (live >= replicas_) ++full;
     else if (live == 2) ++two;
     else if (live == 1) ++one;
     else ++zero;
@@ -1371,7 +1374,7 @@ json Coordinator::health_json() const {
                {"unprotected", any_leaving() ? count_unprotected() : std::max(0, unprotected_at_cut_)}};
   return {{"nodes_up", nodes_up},
           {"nodes_staying", nodes_staying},
-          {"desired_copies", desired_copies(node_views(), kReplicationFactor)},
+          {"desired_copies", desired_copies(node_views(), replicas_)},
           {"histogram", {{"full", full}, {"two", two}, {"one", one}, {"zero", zero}}},
           {"repairs", {{"in_flight", repairs_.size()}, {"done", repairs_done_}, {"failed", repairs_failed_}}},
           {"below_target", unrepaired_chunks()},
@@ -1573,20 +1576,21 @@ int Coordinator::selftest(int megabytes) {
   write_random_file(src, size, 42);
   std::printf("selftest: %.2f MB file on %d storage node(s)\n", mb(double(size)), world_size_ - 1);
 
-  report(put_file(src, "selftest.bin"), "upload (W=2 quorum)");
+  report(put_file(src, "selftest.bin"), "upload (write quorum W = " + std::to_string(std::min(kWriteQuorum, replicas_)) + ")");
   const FileMeta& fm = files_["selftest.bin"];
 
   if (world_size_ == kNumStorageNodes + 1) {
     bool three = true, zones_ok = true;
     for (const auto& h : fm.chunks) {
       const ChunkInfo& c = chunks_[h];
-      three = three && c.replicas.size() >= std::size_t(kReplicationFactor);
-      int seen = 0;
-      for (int r : c.replicas) seen |= 1 << zone_of(r);
-      zones_ok = zones_ok && seen == 0b111;
+      three = three && c.replicas.size() >= std::size_t(replicas_);
+      std::set<int> z;
+      for (int r : c.replicas) z.insert(zone_of(r));
+      zones_ok = zones_ok && z.size() == std::size_t(replicas_);
     }
-    report(three, "every chunk has at least 3 replicas");
-    report(zones_ok, "the replicas cover all 3 zones");
+    report(three, "every chunk has at least " + std::to_string(replicas_) + (replicas_ == 1 ? " replica" : " replicas"));
+    report(zones_ok, replicas_ == 1 ? std::string("one copy per chunk")
+                                    : "the replicas are in " + std::to_string(replicas_) + " different zones");
   }
 
   GetStats s1;
@@ -1920,7 +1924,7 @@ bool Coordinator::cmd_power(const std::vector<std::string>& a) {
 // One blackout of zones B and C, measured against the physical state of the nodes.
 // Policy `precopy_on` = copy before the cut (Phase 3); off = Phase 2 behaviour (repair after).
 // Prints one RESULT line; scripts\cuttest.ps1 runs both modes and compares them.
-int Coordinator::cuttest(bool precopy_on, int megabytes) {
+int Coordinator::cuttest(bool precopy_on, int megabytes, double cut_s, double lead_s) {
   if (world_size_ != kNumStorageNodes + 1) {
     std::printf("cuttest needs all %d processes (run with mpiexec -n %d)\n", kNumStorageNodes + 1,
                 kNumStorageNodes + 1);
@@ -1933,8 +1937,9 @@ int Coordinator::cuttest(bool precopy_on, int megabytes) {
     if (!ok) ++failed;
   };
 
-  // Scenario constants (the final E1 in Phase 5 uses 256 MB, a 60 s cut and a 30 s lead).
-  const double kStartIn = 10, kDuration = 10, kLead = 6, kAfter = 8;
+  // Scenario (defaults: 10 s cut, 6 s lead; the final E1 in Phase 5 uses 256 MB, 60 s and 30 s).
+  // The cut starts lead + 10 s after it is scheduled, so the whole lead window is observed.
+  const double kStartIn = lead_s + 10, kDuration = cut_s, kLead = lead_s, kAfter = 8;
   const bool saved_precopy = precopy_;
   const double saved_lead = lead_;
   precopy_ = precopy_on;
@@ -1998,10 +2003,17 @@ int Coordinator::cuttest(bool precopy_on, int megabytes) {
     double lat_sum = 0, lat_max = 0;
   } pr;
   bool mid_done = false, mid_ok = true;
-  double next_probe = now();
+  double next_probe = now(), next_sample = now();
   const double stop_at = t_end + kAfter;
   while (now() < stop_at) {
     const double t = now();
+    if (t >= next_sample) {
+      // Timeline for the E1 plot: chunks by number of POWERED copies (the physical truth).
+      int c[4] = {0, 0, 0, 0};
+      for (const auto& kv : chunks_) ++c[std::min(3, powered_count(kv.second))];
+      std::printf("SAMPLE t=%.2f c0=%d c1=%d c2=%d c3=%d\n", t - t_start, c[0], c[1], c[2], c[3]);
+      next_sample = std::max(next_sample + 1.0, now());
+    }
     if (t >= next_probe) {
       GetStats st;
       const double a = now();
@@ -2054,7 +2066,7 @@ int Coordinator::cuttest(bool precopy_on, int megabytes) {
     }
     return true;
   };
-  const bool trimmed_ok = wait_until(exactly_three, 45.0);
+  const bool trimmed_ok = wait_until(exactly_three, 90.0);
   report(trimmed_ok, "after the quiet period every chunk is back to exactly 3 copies in 3 zones (" +
                          fmt(now() - t_end, 1) + " s after the power returned)");
   bool all_up = true;
@@ -2068,12 +2080,12 @@ int Coordinator::cuttest(bool precopy_on, int megabytes) {
   std::printf("RESULT mode=%s chunks=%d at_risk_chunk_s=%.2f unavail_chunk_s=%.2f under3_chunk_s=%.2f "
               "probes=%d probes_ok=%d probe_degraded=%d probe_timeouts=%d probe_failed=%d "
               "lat_avg_ms=%.0f lat_max_ms=%.0f precopy_copies=%llu precopy_mb=%.1f repair_copies=%d "
-              "trimmed=%d protected_s=%.2f unprotected_at_cut=%d\n",
+              "trimmed=%d protected_s=%.2f unprotected_at_cut=%d mb=%d cut_s=%.0f lead_s=%.0f start_s=%.0f\n",
               precopy_on ? "on" : "off", nchunks, risk, unavail, under, pr.n, pr.ok, pr.degraded,
               pr.timeouts, pr.failed, pr.n ? 1000.0 * pr.lat_sum / pr.n : 0.0, 1000.0 * pr.lat_max,
               (unsigned long long)(precopy_copies_ - pc_copies0),
               mb(double(precopy_bytes_ - pc_bytes0)), repairs_done_ - repairs0, trimmed_total_ - trim0,
-              last_protected_seconds_, unprotected_at_cut_);
+              last_protected_seconds_, unprotected_at_cut_, megabytes, kDuration, kLead, kStartIn);
 
   schedule_.remove(cut_b);
   schedule_.remove(cut_c);
@@ -2082,6 +2094,117 @@ int Coordinator::cuttest(bool precopy_on, int megabytes) {
   lead_ = saved_lead;
   for (const auto& f : {src_big, src_probe, out_mid, out_probe, out_end}) std::remove(f.c_str());
   std::printf(failed ? "CUTTEST FAILED (%d check(s))\n" : "CUTTEST PASSED\n", failed);
+  return failed ? 1 : 0;
+}
+
+// ================================================================ benchmarks (Phase 5)
+
+uint64_t Coordinator::disk_bytes() const {
+  uint64_t total = 0;
+  std::error_code ec;
+  for (int r = 1; r < world_size_; ++r) {
+    const fs::path dir = fs::path(data_dir_) / ("node_" + std::to_string(r));
+    if (!fs::exists(dir, ec)) continue;
+    for (const auto& e : fs::directory_iterator(dir, ec))
+      if (e.is_regular_file(ec) && e.path().extension() == ".chunk") total += e.file_size(ec);
+  }
+  return total;
+}
+
+// E3 / E4: upload, download (compared byte by byte), bytes on disk, delete; one RESULT line per run.
+// Every run uses different bytes, so no chunk of an earlier run can be reused.
+int Coordinator::bench(int megabytes, int runs) {
+  fs::path tmp = fs::path(data_dir_) / "tmp";
+  fs::create_directories(tmp);
+  const std::string src = (tmp / "bench.src").string(), out = (tmp / "bench.out").string();
+  const int nodes = world_size_ - 1;
+  const int copies = std::min(replicas_, nodes);
+  std::printf("bench: %d MB, %d run(s), %d storage node(s), %d cop%s per chunk, %d OpenMP threads\n",
+              megabytes, runs, nodes, copies, copies == 1 ? "y" : "ies", omp_get_max_threads());
+  int failed = 0;
+  for (int run = 1; run <= runs; ++run) {
+    write_random_file(src, std::size_t(megabytes) * kChunkSize, 700 + uint64_t(run));
+    const std::string name = "bench_" + std::to_string(run) + ".bin";
+    PutStats ps;
+    GetStats gs;
+    const bool put_ok = put_file(src, name, &ps);
+    const bool get_ok = put_ok && get_file(name, out, gs) && files_equal(src, out);
+    const double disk = mb(double(disk_bytes()));
+    int freed = 0;
+    if (put_ok) delete_file(name, freed);
+    wait_until([] { return false; }, 0.3);  // let the DELETEs reach the nodes
+    if (!put_ok || !get_ok) ++failed;
+    std::printf("RESULT run=%d nodes=%d replicas=%d threads=%d mb=%d ok=%d put_s=%.3f put_mbps=%.1f "
+                "hash_s=%.3f get_s=%.3f get_mbps=%.1f disk_mb=%.1f\n",
+                run, nodes, copies, omp_get_max_threads(), megabytes, put_ok && get_ok ? 1 : 0, ps.seconds,
+                ps.seconds > 0 ? megabytes / ps.seconds : 0.0, ps.hash_seconds, gs.seconds,
+                gs.seconds > 0 ? megabytes / gs.seconds : 0.0, disk);
+    std::fflush(stdout);
+  }
+  std::remove(src.c_str());
+  std::remove(out.c_str());
+  std::printf(failed ? "BENCH FAILED (%d run(s))\n" : "BENCH PASSED\n", failed);
+  return failed ? 1 : 0;
+}
+
+// E5: crash one node that holds part of <MB> of data; measure crash -> declared dead (detection)
+// and dead -> every chunk back to its copies (repair). Prints one RESULT line.
+int Coordinator::recoverytest(int megabytes, int rank) {
+  if (world_size_ != kNumStorageNodes + 1) {
+    std::printf("recoverytest needs all %d processes (run with mpiexec -n %d)\n", kNumStorageNodes + 1,
+                kNumStorageNodes + 1);
+    return 2;
+  }
+  if (rank < 1 || rank >= world_size_) {
+    std::printf("error: give a storage node rank between 1 and %d\n", world_size_ - 1);
+    return 2;
+  }
+  fs::path tmp = fs::path(data_dir_) / "tmp";
+  fs::create_directories(tmp);
+  const std::string src = (tmp / "rec.src").string(), out = (tmp / "rec.out").string();
+  write_random_file(src, std::size_t(megabytes) * kChunkSize, 81);
+  std::printf("recoverytest: %d MB, crash node %d\n", megabytes, rank);
+  int failed = 0;
+  auto report = [&](bool ok, const std::string& what) {
+    std::printf("  [%s] %s\n", ok ? " ok " : "FAIL", what.c_str());
+    std::fflush(stdout);
+    if (!ok) ++failed;
+  };
+  report(put_file(src, "rec.bin"), "upload rec.bin");
+  report(wait_until([&] { return fully_repaired(); }, 10.0), "every chunk has its copies before the crash");
+
+  int held = 0;
+  double held_mb = 0;
+  for (const auto& kv : chunks_)
+    if (std::find(kv.second.replicas.begin(), kv.second.replicas.end(), rank) != kv.second.replicas.end()) {
+      ++held;
+      held_mb += mb(double(kv.second.size));
+    }
+  const int repairs0 = repairs_done_, failed0 = repairs_failed_;
+
+  const double t_crash = now();
+  crash_node(rank);
+  const bool dead = wait_until([&] { return !up(rank); }, 10.0);
+  const double t_dead = now();
+  report(dead, "node " + std::to_string(rank) + " declared dead (" + fmt(t_dead - t_crash, 2) + " s)");
+  const bool repaired = dead && wait_until([&] { return fully_repaired(); }, 120.0);
+  const double t_rep = now();
+  report(repaired, "every chunk back to its copies (" + fmt(t_rep - t_dead, 2) + " s after detection)");
+  GetStats gs;
+  report(get_file("rec.bin", out, gs) && files_equal(src, out), "download after the repair is byte-identical");
+
+  const int copies = repairs_done_ - repairs0;
+  std::printf("RESULT mb=%d rank=%d chunks_on_node=%d mb_on_node=%.1f detect_s=%.3f repair_s=%.3f total_s=%.3f "
+              "copies_made=%d repairs_failed=%d repair_mbps=%.1f\n",
+              megabytes, rank, held, held_mb, t_dead - t_crash, repaired ? t_rep - t_dead : -1.0,
+              repaired ? t_rep - t_crash : -1.0, copies, repairs_failed_ - failed0,
+              repaired && t_rep > t_dead ? held_mb / (t_rep - t_dead) : 0.0);
+
+  restore_node(rank);
+  report(wait_until([&] { return up(rank); }, 8.0), "node " + std::to_string(rank) + " restored");
+  std::remove(src.c_str());
+  std::remove(out.c_str());
+  std::printf(failed ? "RECOVERYTEST FAILED (%d check(s))\n" : "RECOVERYTEST PASSED\n", failed);
   return failed ? 1 : 0;
 }
 
@@ -2123,7 +2246,10 @@ bool Coordinator::execute(const std::vector<std::string>& a, int& rc) {
                 "  wait <seconds>        keep running (heartbeats, repairs) for a while\n"
                 "  selftest [MB]         upload/download/corruption check (default 16 MB)\n"
                 "  faulttest [MB]        crash/repair scenarios, needs 7 processes (default 16 MB)\n"
-                "  cuttest <on|off> [MB] one blackout of B and C, measured; needs 7 processes (default 48 MB)\n"
+                "  cuttest <on|off> [MB] [cut_s] [lead_s]  one blackout of B and C, measured; needs 7\n"
+                "                        processes (default 48 MB, 10 s cut, 6 s lead)\n"
+                "  bench [MB] [runs]     upload/download throughput, then delete (default 64 MB, 1 run)\n"
+                "  recoverytest [MB] [rank]  crash a node, time detection and repair; needs 7 processes\n"
                 "  quit\n");
   } else if (cmd == "put" && a.size() >= 2) {
     std::string name = a.size() >= 3 ? a[2] : fs::path(a[1]).filename().string();
@@ -2196,7 +2322,22 @@ bool Coordinator::execute(const std::vector<std::string>& a, int& rc) {
     rc = cmd_power(a) ? 0 : 2;
   } else if (cmd == "cuttest" && a.size() >= 2 && (a[1] == "on" || a[1] == "off")) {
     int m = a.size() >= 3 ? std::max(1, std::atoi(a[2].c_str())) : 48;
-    rc = cuttest(a[1] == "on", m);
+    double cut_s = a.size() >= 4 ? std::atof(a[3].c_str()) : 10;
+    double lead_s = a.size() >= 5 ? std::atof(a[4].c_str()) : 6;
+    if (cut_s < 1 || lead_s < 1) {
+      std::printf("usage: cuttest <on|off> [MB] [cut seconds >= 1] [lead seconds >= 1]\n");
+      rc = 2;
+    } else {
+      rc = cuttest(a[1] == "on", m, cut_s, lead_s);
+    }
+  } else if (cmd == "bench") {
+    int m = a.size() >= 2 ? std::max(1, std::atoi(a[1].c_str())) : 64;
+    int runs = a.size() >= 3 ? std::max(1, std::atoi(a[2].c_str())) : 1;
+    rc = bench(m, runs);
+  } else if (cmd == "recoverytest") {
+    int m = a.size() >= 2 ? std::max(1, std::atoi(a[1].c_str())) : 64;
+    int r = a.size() >= 3 ? std::atoi(a[2].c_str()) : 3;
+    rc = recoverytest(m, r);
   } else if (cmd == "wait") {
     double s = a.size() >= 2 ? std::atof(a[1].c_str()) : 1.0;
     wait_until([] { return false; }, s);
@@ -2223,6 +2364,12 @@ void Coordinator::shutdown_nodes() {
 int Coordinator::run(const std::vector<std::string>& command, const std::string& script_path) {
   auto iq = std::make_shared<InputQueue>();
   bool interactive = false, echo = false;
+  if (replicas_ != kReplicationFactor) {
+    std::printf("note: %d cop%s per chunk (--replicas, for experiments)\n", replicas_, replicas_ == 1 ? "y" : "ies");
+    if (!chunks_.empty())
+      std::printf("warning: this data folder already holds chunks stored with another replication factor;\n"
+                  "         repair and trimming will change their copies. Use a fresh --data-dir.\n");
+  }
 
   if (!command.empty()) {
     iq->q.push_back(command);

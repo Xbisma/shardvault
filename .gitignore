@@ -30,3 +30,6 @@ Thumbs.db
 docs/plans/*.md
 docs/
 CLAUDE.md
+
+# experiment console logs (Phase 5)
+experiments/logs/

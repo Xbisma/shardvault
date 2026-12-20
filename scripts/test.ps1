@@ -19,6 +19,13 @@ if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
 mpiexec -n 7 "$root\build\shardvault.exe" --data-dir $tmp selftest 16; if ($LASTEXITCODE -ne 0) { $fail++ }
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 
+Write-Host "`n== Experiment tools (Phase 5): parallel hashing == sequential; bench with 2 copies per chunk"
+& "$root\build\sv_bench.exe" hash 16 4 1; if ($LASTEXITCODE -ne 0) { $fail++ }
+$tmp = Join-Path $env:TEMP "shardvault_bench"
+if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+mpiexec -n 7 "$root\build\shardvault.exe" --data-dir $tmp --replicas 2 bench 8 1; if ($LASTEXITCODE -ne 0) { $fail++ }
+Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+
 if ($Quick) {
   Write-Host "`n(-Quick: faulttest, bridgetest and cuttest skipped)"
 } else {
