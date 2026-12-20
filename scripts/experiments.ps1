@@ -5,12 +5,17 @@
 #   .\scripts\experiments.ps1 -Runs 3 -Out "$env:TEMP\exp"
 # Every MPI configuration runs on a fresh temporary data folder that is deleted afterwards.
 # Full console output of every run is kept in <Out>\logs (git-ignored).
+# A full run refuses to start on battery power (the CPU is throttled and the numbers are not comparable)
+# and with uncommitted changes under core\ (the commit in env.txt would not describe the code that ran).
+# Override with -AllowBattery / -AllowDirty; -Quick is never refused.
 # Exit code 0 when every sanity check passed, 1 otherwise (the CSVs and plots are still written).
 [CmdletBinding()]
 param(
   [string[]]$Only = @('E1', 'E2', 'E3', 'E4', 'E5'),
   [int]$Runs = 5,
   [switch]$Quick,
+  [switch]$AllowBattery,
+  [switch]$AllowDirty,
   [string]$Out = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -85,15 +90,25 @@ function Start-Exp([string]$name, [string]$title) {
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $os = Get-CimInstance Win32_OperatingSystem
 $bat = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($bat -and $bat.BatteryStatus -ne 2 -and -not $Quick) {
-  Write-Host "WARNING: the laptop is on battery; plug it in for comparable numbers (power state is recorded in env.txt)." -ForegroundColor Yellow
+# BatteryStatus: 1 discharging, 4 low, 5 critical = on battery; 2, 3, 6-9, 11 = on AC (charging or full)
+$onBattery = [bool]($bat -and $bat.BatteryStatus -in 1, 4, 5)
+if ($onBattery -and -not $Quick -and -not $AllowBattery) {
+  Write-Host "REFUSED: the laptop is on battery. Plug it in (or pass -AllowBattery for a throw-away run)." -ForegroundColor Red
+  exit 2
 }
+if ($onBattery) { Write-Host "WARNING: on battery; these numbers are not for the report." -ForegroundColor Yellow }
 $gpp = (& g++ --version | Select-Object -First 1)
 $mpiv = (& mpiexec -? 2>$null | Select-String 'Version' | Select-Object -First 1)
 Push-Location $root
 $commit = (& git rev-parse --short HEAD 2>$null)
+$dirtyCore = @(& git status --porcelain -- core 2>$null)
 $dirty = if (& git status --porcelain 2>$null) { ' (with uncommitted changes)' } else { '' }
 Pop-Location
+if ($dirtyCore.Count -gt 0 -and -not $Quick -and -not $AllowDirty) {
+  Write-Host "REFUSED: uncommitted changes under core\ (commit them first, or pass -AllowDirty):" -ForegroundColor Red
+  $dirtyCore | ForEach-Object { Write-Host "  $_" }
+  exit 2
+}
 @(
   "date        : $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
   "mode        : $(if ($Quick) { 'QUICK (smoke sizes, not for the report)' } else { 'full' }), $Runs run(s) per configuration"
@@ -101,7 +116,7 @@ Pop-Location
   "cores       : $($cpu.NumberOfCores) physical, $($cpu.NumberOfLogicalProcessors) logical"
   "ram         : $([math]::Round($os.TotalVisibleMemorySize / 1MB, 1)) GB"
   "os          : $($os.Caption) $($os.Version)"
-  "power       : $(if ($bat) { if ($bat.BatteryStatus -eq 2) { 'on AC power' } else { 'on battery' } } else { 'desktop (no battery)' }); $((powercfg /getactivescheme) -replace '.*\((.*)\).*', '$1')"
+  "power       : $(if ($bat) { if ($onBattery) { 'on battery' } else { 'on AC power' } } else { 'desktop (no battery)' }); $((powercfg /getactivescheme) -replace '.*\((.*)\).*', '$1')"
   "compiler    : $gpp"
   "mpi         : $(if ($mpiv) { $mpiv.Line.Trim() } else { 'MS-MPI' })"
   "commit      : $commit$dirty"
@@ -137,8 +152,10 @@ if ($Only -contains 'E3') {
       Check ($r.Rc -eq 0 -and $res.Count -eq $Runs) "$($k - 1) node(s), $($series.name): $($res.Count) of $Runs runs correct"
       foreach ($line in $res) {
         $h = Parse-Kv $line
+        if ($h.ok -ne '1') { Write-Host "    run $($h.run) failed: not written to the CSV" -ForegroundColor Red; continue }
         Add-Row "$d\results.csv" ([ordered]@{ series = $series.name; run = $h.run; nodes = $h.nodes; replicas = $h.replicas; mb = $h.mb
-            put_s = $h.put_s; put_mbps = $h.put_mbps; get_s = $h.get_s; get_mbps = $h.get_mbps; hash_s = $h.hash_s })
+            put_s = $h.put_s; put_mbps = $h.put_mbps; get_s = $h.get_s; get_mbps = $h.get_mbps; hash_s = $h.hash_s
+            disk_mb = $h.disk_mb; max_poll_gap_s = $h.max_poll_gap_s })
       }
     }
   }
@@ -155,10 +172,11 @@ if ($Only -contains 'E4') {
     Check ($r.Rc -eq 0 -and $res.Count -eq $Runs) "N=${n}: $($res.Count) of $Runs runs correct"
     foreach ($line in $res) {
       $h = Parse-Kv $line
+      if ($h.ok -ne '1') { Write-Host "    run $($h.run) failed: not written to the CSV" -ForegroundColor Red; continue }
       $expect = $n * $cfg.E4MB
       Check ([math]::Abs((Num $h.disk_mb) - $expect) -le 0.05 * $expect) "N=$n run $($h.run): disk $($h.disk_mb) MB is about $n x $($cfg.E4MB) MB"
       Add-Row "$d\results.csv" ([ordered]@{ replicas = $n; run = $h.run; mb = $h.mb; put_s = $h.put_s; put_mbps = $h.put_mbps
-          get_s = $h.get_s; get_mbps = $h.get_mbps; disk_mb = $h.disk_mb })
+          get_s = $h.get_s; get_mbps = $h.get_mbps; disk_mb = $h.disk_mb; max_poll_gap_s = $h.max_poll_gap_s })
     }
   }
 }

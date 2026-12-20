@@ -37,7 +37,11 @@ def read(path: Path) -> list[dict]:
     if not path.exists():
         return []
     with path.open(encoding="utf-8-sig", newline="") as f:
-        return list(csv.DictReader(f))
+        rows = list(csv.DictReader(f))
+    bad = [r for r in rows if r.get("ok") == "0"]  # a failed run must never be averaged in
+    if bad:
+        print(f"  WARNING: {len(bad)} failed run(s) in {path} are ignored")
+    return [r for r in rows if r.get("ok") != "0"]
 
 
 def num(v) -> float:

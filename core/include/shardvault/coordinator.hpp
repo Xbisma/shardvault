@@ -159,6 +159,9 @@ class Coordinator {
   std::vector<int> place_chunk(std::vector<uint64_t>& pending);
   bool fetch_chunk(int rank, const std::string& hash, uint32_t size, std::vector<uint8_t>& out);
   void add_replica(const std::string& hash, int rank);
+  // Phase 5b: chunk copies written by an upload that then failed. Sends a DELETE for every (chunk, node)
+  // pair the metadata does not know, so a failed upload leaves no stray files on responsive nodes.
+  void discard_strays(const std::vector<std::pair<std::string, int>>& strays);
   void load_metadata();
   void save_metadata();
   void shutdown_nodes();
@@ -199,6 +202,10 @@ class Coordinator {
   std::vector<char> power_off_;          // world: the node's zone has no power
   std::vector<char> planned_off_;        // policy: the coordinator knew about the cut (state OFF)
   std::vector<char> leaving_;            // policy: the node's zone loses power within the lead time
+  double last_poll_t_ = -1;             // time of the previous poll_events call
+  double cur_poll_gap_ = 0;              // gap before the current poll_events call (stall detector)
+  double max_poll_gap_ = 0;              // longest gap since it was last reset (reported by bench/cuttest)
+  int stalls_ = 0;                       // gaps above kStallGapSec seen so far
   double last_activity_ = 0;             // last node state change or repair (trimming waits for quiet)
   double last_trim_check_ = 0;
   int busy_ops_ = 0;                     // running put/get: no trimming meanwhile
