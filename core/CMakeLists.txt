@@ -37,6 +37,13 @@ target_compile_options(shardvault PRIVATE -Wall -Wextra)
 # Put the exe directly in the build dir (build/shardvault.exe)
 set_target_properties(shardvault PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 
+# ---- Experiment E2 benchmark: OpenMP hashing alone, no MPI (Phase 5)
+add_executable(sv_bench tools/sv_bench.cpp)
+target_include_directories(sv_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(sv_bench PRIVATE OpenMP::OpenMP_CXX)
+target_compile_options(sv_bench PRIVATE -Wall -Wextra)
+set_target_properties(sv_bench PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+
 # ---- Unit tests (no MPI needed): ctest --test-dir build --output-on-failure
 enable_testing()
 foreach(t test_sha256 test_chunk_store test_health_tracker test_repair_planner test_schedule)

@@ -44,6 +44,13 @@ struct GetStats {
   double seconds = 0;
 };
 
+struct PutStats {        // Phase 5: filled by put_file for the benchmarks
+  double seconds = 0;
+  double hash_seconds = 0;
+  int timeouts = 0;
+  std::size_t chunks = 0;
+};
+
 class Coordinator {
  public:
   Coordinator(int world_size, std::string data_dir);
@@ -55,6 +62,9 @@ class Coordinator {
   // Phase 4: with a port > 0, run() also serves the dashboard bridge (127.0.0.1:port) and keeps
   // running when stdin ends. It stops on `quit` or on the bridge op `shutdown`.
   void enable_bridge(int port) { bridge_port_ = port; }
+
+  // Phase 5: copies per chunk (1..3, default kReplicationFactor). For experiments on a fresh data folder.
+  void set_replicas(int n) { replicas_ = n < 1 ? 1 : (n > kReplicationFactor ? kReplicationFactor : n); }
 
  private:
   using Clock = std::chrono::steady_clock;
@@ -68,7 +78,7 @@ class Coordinator {
 
   // ---- commands
   bool execute(const std::vector<std::string>& args, int& rc);  // false = quit
-  bool put_file(const std::string& path, const std::string& name);
+  bool put_file(const std::string& path, const std::string& name, PutStats* stats = nullptr);
   bool get_file(const std::string& name, const std::string& out_path, GetStats& stats);
   void list_files() const;
   void print_status() const;
@@ -77,7 +87,10 @@ class Coordinator {
   bool delete_file(const std::string& name, int& chunks_freed);  // Phase 4: rm
   int selftest(int megabytes);
   int faulttest(int megabytes);
-  int cuttest(bool precopy_on, int megabytes);
+  int cuttest(bool precopy_on, int megabytes, double cut_s = 10, double lead_s = 6);
+  int bench(int megabytes, int runs);              // Phase 5: E3/E4 throughput
+  int recoverytest(int megabytes, int rank);       // Phase 5: E5 crash recovery time
+  uint64_t disk_bytes() const;                     // bytes of chunk files under data_dir_/node_*
 
   // ---- power schedule (Phase 3)
   bool cmd_cut(const std::vector<std::string>& args);
@@ -154,6 +167,7 @@ class Coordinator {
 
   int world_size_;
   std::string data_dir_;
+  int replicas_ = kReplicationFactor;    // N; W and R are min(2, N)
   Clock::time_point t0_;
   HealthTracker tracker_;
 

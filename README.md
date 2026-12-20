@@ -30,6 +30,7 @@ Full instructions: [docs/setup.md](docs/setup.md).
 
 .\scripts\start_dashboard.ps1            # cluster with bridge + FastAPI :8000 + React :5173, opens the browser
 .\scripts\bridgetest.ps1                 # end-to-end test of the bridge and API with a real cluster
+.\scripts\experiments.ps1               # experiments E1-E5 -> experiments\<exp>\results.csv + plots (about 40 min)
 ```
 
 ## Repository layout
@@ -54,7 +55,7 @@ docs/         setup, architecture, protocol, decisions, testing, team, progress 
 
 ## Status
 
-Phases 0 (setup), 1 (chunking, 3-zone replication, W=2/R=2 quorum, SHA-256 integrity with OpenMP), 2 (heartbeats, failure detection within 3 s, automatic repair), 3 (power zones, load-shedding schedule, copying chunks before a cut, trimming) and 4 (TCP bridge, FastAPI, React dashboard, file delete) are done. Next: Phase 5, the experiments. See [docs/team.md](docs/team.md#phases).
+Phases 0 (setup), 1 (chunking, 3-zone replication, W=2/R=2 quorum, SHA-256 integrity with OpenMP), 2 (heartbeats, failure detection within 3 s, automatic repair), 3 (power zones, load-shedding schedule, copying chunks before a cut, trimming) and 4 (TCP bridge, FastAPI, React dashboard, file delete) are done. Phase 5 (experiments E1 to E5: runners, CSV, plots) is implemented; the final numbers are in [experiments/summary.md](experiments/summary.md) once the full run is done. Next: Phase 6, report and slides. See [docs/team.md](docs/team.md#phases).
 
 ## Limitations (by design)
 
