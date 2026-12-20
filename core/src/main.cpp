@@ -1,6 +1,7 @@
 // ShardVault entry point. Start with:  mpiexec -n 7 build\shardvault.exe [options] [command...]
 //   options:  --data-dir <dir>   where chunks and metadata live (default: data)
 //             --threads <n>      OpenMP threads for hashing (default: all cores)
+//             --bridge [port]    serve the dashboard on 127.0.0.1:port (default 7070)
 //             --script <file>    run the commands in a file (one per line, # = comment)
 //   command:  put / get / ls / status / selftest ... (see 'help'); none = interactive shell
 #include <mpi.h>
@@ -28,6 +29,7 @@ int main(int argc, char** argv) {
 
   std::string data_dir = "data";
   std::string script;
+  int bridge_port = 0;
   std::vector<std::string> command;
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -35,6 +37,9 @@ int main(int argc, char** argv) {
       data_dir = argv[++i];
     } else if (a == "--script" && i + 1 < argc) {
       script = argv[++i];
+    } else if (a == "--bridge") {  // optional port; default 7070
+      bridge_port = 7070;
+      if (i + 1 < argc && std::atoi(argv[i + 1]) > 0) bridge_port = std::atoi(argv[++i]);
     } else if (a == "--threads" && i + 1 < argc) {
       omp_set_num_threads(std::max(1, std::atoi(argv[++i])));
     } else {
@@ -52,6 +57,7 @@ int main(int argc, char** argv) {
     rc = 2;
   } else if (rank == kCoordinatorRank) {
     Coordinator coordinator(size, data_dir);
+    coordinator.enable_bridge(bridge_port);
     rc = coordinator.run(command, script);
   } else {
     run_storage_node(rank, data_dir);
