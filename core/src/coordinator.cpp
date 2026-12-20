@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
 #include <ctime>
 #include <deque>
@@ -201,6 +202,21 @@ void Coordinator::log_event(const std::string& event, int node, const std::strin
   events_ << std::fixed << std::setprecision(3) << now() << "," << event << "," << node << ","
           << detail << "\n";
   events_.flush();
+  event_ring_.push_back({next_event_id_++, now(), event, node, detail});
+  if (event_ring_.size() > 500) event_ring_.pop_front();
+}
+
+void Coordinator::errorf(const char* fmt, ...) {
+  char buf[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  std::vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  std::fputs(buf, stdout);
+  std::string m = buf;
+  if (m.rfind("error: ", 0) == 0) m.erase(0, 7);
+  while (!m.empty() && (m.back() == '\n' || m.back() == '\r')) m.pop_back();
+  last_error_ = m;
 }
 
 void Coordinator::note(const std::string& message) {
@@ -427,6 +443,7 @@ void Coordinator::poll_events() {
   }
   trim_tick(t);
   update_metrics(t);
+  serve_bridge();  // dashboard requests (quick ones are answered even during a long upload)
 }
 
 // Waits for a message with `tag` (from anyone). `timeout_s` is the maximum time of silence.
@@ -803,7 +820,7 @@ bool Coordinator::put_file(const std::string& path, const std::string& name) {
   BusyGuard busy(busy_ops_);
   std::ifstream in(path, std::ios::binary | std::ios::ate);
   if (!in) {
-    std::printf("error: cannot open '%s'\n", path.c_str());
+    errorf("error: cannot open '%s'\n", path.c_str());
     return false;
   }
   const uint64_t size = static_cast<uint64_t>(in.tellg());
@@ -838,7 +855,7 @@ bool Coordinator::put_file(const std::string& path, const std::string& name) {
       in.read(reinterpret_cast<char*>(bufs[i].data() + kHeaderSize),
               static_cast<std::streamsize>(len));
       if (!in) {
-        std::printf("error: read failed on '%s'\n", path.c_str());
+        errorf("error: read failed on '%s'\n", path.c_str());
         return false;
       }
     }
@@ -863,7 +880,7 @@ bool Coordinator::put_file(const std::string& path, const std::string& name) {
     for (int i = 0; i < n; ++i) {
       targets[i] = place_chunk(pending);
       if (targets[i].empty()) {
-        std::printf("error: no live storage nodes; upload aborted\n");
+        errorf("error: no live storage nodes; upload aborted\n");
         return false;
       }
     }
@@ -910,7 +927,7 @@ bool Coordinator::put_file(const std::string& path, const std::string& name) {
       std::sort(acked[i].begin(), acked[i].end());
       const std::size_t need = std::min<std::size_t>(kWriteQuorum, targets[i].size());
       if (acked[i].size() < need) {
-        std::printf("error: chunk %zu got %zu acks, needs %zu; upload aborted\n", first + i,
+        errorf("error: chunk %zu got %zu acks, needs %zu; upload aborted\n", first + i,
                     acked[i].size(), need);
         return false;
       }
@@ -965,14 +982,14 @@ bool Coordinator::get_file(const std::string& name, const std::string& out_path,
                            GetStats& stats) {
   auto it = files_.find(name);
   if (it == files_.end()) {
-    std::printf("error: no such file '%s'\n", name.c_str());
+    errorf("error: no such file '%s'\n", name.c_str());
     return false;
   }
   BusyGuard busy(busy_ops_);
   const FileMeta& fm = it->second;
   std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
   if (!out) {
-    std::printf("error: cannot write '%s'\n", out_path.c_str());
+    errorf("error: cannot write '%s'\n", out_path.c_str());
     return false;
   }
 
@@ -1007,7 +1024,7 @@ bool Coordinator::get_file(const std::string& name, const std::string& out_path,
       live[i] = stay;
       live[i].insert(live[i].end(), leave.begin(), leave.end());
       if (live[i].empty()) {
-        std::printf("error: chunk %zu of '%s' is unavailable (every node holding it is down)\n",
+        errorf("error: chunk %zu of '%s' is unavailable (every node holding it is down)\n",
                     first + i, name.c_str());
         return false;
       }
@@ -1088,7 +1105,7 @@ bool Coordinator::get_file(const std::string& name, const std::string& out_path,
         ++stats.bad_replicas;
       }
       if (!ok) {
-        std::printf("error: chunk %zu of '%s' is unrecoverable (no valid live replica)\n",
+        errorf("error: chunk %zu of '%s' is unrecoverable (no valid live replica)\n",
                     first + i, name.c_str());
         return false;
       }
@@ -1202,6 +1219,341 @@ void Coordinator::print_health() {
     std::printf("last full recovery: -\n");
 }
 
+// ================================================================ file delete (Phase 4)
+
+// Removes a file. Chunks that no other file uses are forgotten and their holders that are up get a
+// DELETE. The metadata changes first (as in trimming, D-023): a node that is down or a DELETE that
+// is lost only leaves a harmless stray file, never a missing copy.
+bool Coordinator::delete_file(const std::string& name, int& chunks_freed) {
+  chunks_freed = 0;
+  auto it = files_.find(name);
+  if (it == files_.end()) {
+    errorf("error: no such file '%s'\n", name.c_str());
+    return false;
+  }
+  const std::vector<std::string> hashes = it->second.chunks;
+  files_.erase(it);
+
+  std::set<std::string> still_used;
+  for (const auto& kv : files_)
+    for (const auto& h : kv.second.chunks) still_used.insert(h);
+
+  std::set<std::string> done;
+  for (const std::string& h : hashes) {
+    if (still_used.count(h) || !done.insert(h).second) continue;
+    auto ci = chunks_.find(h);
+    if (ci == chunks_.end()) continue;
+    for (int r : ci->second.replicas) {
+      if (node_chunks_[r] > 0) node_chunks_[r]--;
+      if (up(r)) {
+        MsgHeader hd = make_header(h, 0, 0);
+        MPI_Send(&hd, static_cast<int>(kHeaderSize), MPI_BYTE, r, kTagDelete, MPI_COMM_WORLD);
+      }
+    }
+    chunks_.erase(ci);
+    repair_attempts_.erase(h);
+    for (auto rp = repairs_.begin(); rp != repairs_.end();)  // a late REPLICA_ACK is then ignored
+      rp = rp->second.hash == h ? repairs_.erase(rp) : std::next(rp);
+    ++chunks_freed;
+  }
+  save_metadata();
+  log_event("file_deleted", -1, "name=" + name + " chunks_freed=" + std::to_string(chunks_freed));
+  std::printf("deleted '%s': %d chunk(s) freed\n", name.c_str(), chunks_freed);
+  return true;
+}
+
+// ================================================================ bridge (Phase 4)
+
+namespace {
+
+std::string lower(std::string s) {
+  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+json err_reply(const json& id, const std::string& msg, const char* code = "bad_request") {
+  return {{"id", id}, {"ok", false}, {"error", msg}, {"code", code}};
+}
+
+json ok_reply(const json& id, json body = json::object()) {
+  body["id"] = id;
+  body["ok"] = true;
+  return body;
+}
+
+}  // namespace
+
+bool Coordinator::is_heavy_op(const std::string& op) {
+  return op == "put" || op == "get" || op == "delete" || op == "shutdown";
+}
+
+json Coordinator::nodes_json() {
+  const double t = now();
+  std::map<int, uint64_t> bytes;
+  for (const auto& kv : chunks_)
+    for (int r : kv.second.replicas) bytes[r] += kv.second.size;
+  json a = json::array();
+  for (int r = 1; r < world_size_; ++r) {
+    const std::size_t i = static_cast<std::size_t>(r);
+    auto cit = node_chunks_.find(r);
+    a.push_back({{"rank", r},
+                 {"zone", std::string(1, zone_name(zone_of(r)))},
+                 {"state", lower(state_name(r))},
+                 {"heartbeat_age", tracker_.age(r, t)},
+                 {"chunks", cit == node_chunks_.end() ? 0 : cit->second},
+                 {"mb", mb(double(bytes[r]))},
+                 {"crashed", simulated_crash_[i] != 0},
+                 {"power_off", power_off_[i] != 0}});
+  }
+  return a;
+}
+
+json Coordinator::cuts_json() const {
+  const double w = wall_now();
+  json a = json::array();
+  for (const auto& c : schedule_.list()) {
+    const char* status = w < c.start - lead_ ? "scheduled"
+                         : w < c.start       ? "lead"
+                         : w < c.end()       ? "off"
+                                             : "done";
+    a.push_back({{"id", c.id},
+                 {"zone", std::string(1, zone_name(c.zone))},
+                 {"start", c.start},
+                 {"duration", c.duration},
+                 {"status", status},
+                 {"lead_starts_in", c.start - lead_ - w},
+                 {"starts_in", c.start - w},
+                 {"ends_in", c.end() - w}});
+  }
+  return a;
+}
+
+json Coordinator::zones_json() const {
+  const double w = wall_now();
+  json a = json::array();
+  for (int z = 0; z < kNumZones; ++z) {
+    const PowerCut* next = nullptr;  // the running cut, else the earliest one still ahead
+    for (const auto& c : schedule_.list()) {
+      if (c.zone != z || c.end() <= w) continue;
+      if (!next || c.start < next->start) next = &c;
+    }
+    json cut = nullptr;
+    if (next)
+      cut = {{"id", next->id}, {"starts_in", next->start - w}, {"ends_in", next->end() - w}};
+    a.push_back({{"zone", std::string(1, zone_name(z))},
+                 {"powered", schedule_.powered(z, w)},
+                 {"lead_window", schedule_.zone_state(z, w, lead_) == ZoneState::kLeaving},
+                 {"cut", cut}});
+  }
+  return a;
+}
+
+json Coordinator::health_json() const {
+  int nodes_up = 0, nodes_staying = 0;
+  for (int r = 1; r < world_size_; ++r) {
+    nodes_up += up(r) ? 1 : 0;
+    nodes_staying += staying(r) ? 1 : 0;
+  }
+  int full = 0, two = 0, one = 0, zero = 0;
+  for (const auto& kv : chunks_) {
+    const int live = live_count(kv.second);
+    if (live >= kReplicationFactor) ++full;
+    else if (live == 2) ++two;
+    else if (live == 1) ++one;
+    else ++zero;
+  }
+  const char* pstate = !precopy_                ? "off"
+                       : !any_leaving()         ? (unprotected_at_cut_ >= 0 ? "last_cut" : "idle")
+                       : protected_logged_      ? "protected"
+                                                : "copying";
+  json prot = {{"state", pstate},
+               {"seconds", last_protected_seconds_ >= 0 ? json(last_protected_seconds_) : json(nullptr)},
+               {"unprotected", any_leaving() ? count_unprotected() : std::max(0, unprotected_at_cut_)}};
+  return {{"nodes_up", nodes_up},
+          {"nodes_staying", nodes_staying},
+          {"desired_copies", desired_copies(node_views(), kReplicationFactor)},
+          {"histogram", {{"full", full}, {"two", two}, {"one", one}, {"zero", zero}}},
+          {"repairs", {{"in_flight", repairs_.size()}, {"done", repairs_done_}, {"failed", repairs_failed_}}},
+          {"below_target", unrepaired_chunks()},
+          {"protection", prot},
+          {"precopied", {{"copies", precopy_copies_}, {"mb", mb(double(precopy_bytes_))}}},
+          {"trimmed", trimmed_total_},
+          {"chunk_seconds",
+           {{"below_full", under_full_seconds_}, {"at_risk", at_risk_seconds_}, {"unavailable", unavail_seconds_}}},
+          {"last_recovery", last_recovery_seconds_ >= 0 ? json(last_recovery_seconds_) : json(nullptr)}};
+}
+
+json Coordinator::files_json() const {
+  json a = json::array();
+  for (const auto& [name, fm] : files_)
+    a.push_back({{"name", name}, {"size", fm.size}, {"chunks", fm.chunks.size()}, {"version", fm.version}});
+  return a;
+}
+
+json Coordinator::events_json(uint64_t since) const {
+  json a = json::array();
+  for (const auto& e : event_ring_)
+    if (e.id > since)
+      a.push_back({{"id", e.id}, {"time", e.t}, {"event", e.event}, {"node", e.node}, {"detail", e.detail}});
+  return a;
+}
+
+json Coordinator::snapshot_json() {
+  return {{"time", now()},
+          {"wall", wall_now()},
+          {"precopy", precopy_},
+          {"lead", lead_},
+          {"nodes", nodes_json()},
+          {"zones", zones_json()},
+          {"cuts", cuts_json()},
+          {"health", health_json()},
+          {"counts", {{"files", files_.size()}, {"chunks", chunks_.size()}}},
+          {"last_event_id", next_event_id_ - 1}};
+}
+
+// Takes every request the bridge has received. Quick ones are answered at once; heavy ones
+// (put/get/delete/shutdown) wait in heavy_q_ for the main loop. Because poll_events calls this, the
+// dashboard keeps getting answers while a long upload is running.
+void Coordinator::serve_bridge() {
+  if (!bridge_ || serving_) return;
+  serving_ = true;
+  Bridge::Request r;
+  while (bridge_->poll(r)) {
+    const std::string op = r.msg.contains("op") && r.msg["op"].is_string() ? r.msg["op"].get<std::string>() : "";
+    if (is_heavy_op(op)) heavy_q_.push_back(std::move(r));
+    else bridge_->reply(r.conn, handle_request(r.msg));
+  }
+  serving_ = false;
+}
+
+json Coordinator::handle_request(const json& req) {
+  const json id = req.contains("id") ? req["id"] : json(nullptr);
+  try {
+    const std::string op = req.at("op").get<std::string>();
+    auto zone_arg = [&](int& z) {
+      z = parse_zone(req.at("zone").get<std::string>());
+      return z >= 0;
+    };
+    auto rank_arg = [&](int& rk) {
+      rk = req.at("rank").get<int>();
+      return rk >= 1 && rk < world_size_;
+    };
+
+    if (op == "snapshot") return ok_reply(id, snapshot_json());
+    if (op == "files") return ok_reply(id, {{"files", files_json()}});
+    if (op == "events")
+      return ok_reply(id, {{"events", events_json(req.value("since", uint64_t(0)))}});
+
+    if (op == "put") {
+      const std::string path = req.at("path").get<std::string>();
+      const std::string name = req.contains("name") ? req["name"].get<std::string>()
+                                                    : fs::path(path).filename().string();
+      last_error_.clear();
+      const double t0 = now();
+      if (!put_file(path, name)) return err_reply(id, last_error_.empty() ? "upload failed" : last_error_);
+      const double secs = now() - t0;
+      const FileMeta& fm = files_[name];
+      return ok_reply(id, {{"name", name}, {"size", fm.size}, {"chunks", fm.chunks.size()},
+                           {"version", fm.version}, {"seconds", secs},
+                           {"mb_per_s", secs > 0 ? mb(double(fm.size)) / secs : 0.0}});
+    }
+    if (op == "get") {
+      const std::string name = req.at("name").get<std::string>();
+      const std::string out = req.at("out").get<std::string>();
+      last_error_.clear();
+      GetStats st;
+      if (!get_file(name, out, st))
+        return err_reply(id, last_error_.empty() ? "download failed" : last_error_,
+                         files_.count(name) ? "bad_request" : "not_found");
+      return ok_reply(id, {{"size", files_[name].size}, {"seconds", st.seconds},
+                           {"bad_replicas", st.bad_replicas}, {"timeouts", st.timeouts},
+                           {"degraded", st.degraded}});
+    }
+    if (op == "delete") {
+      const std::string name = req.at("name").get<std::string>();
+      int freed = 0;
+      last_error_.clear();
+      if (!delete_file(name, freed)) return err_reply(id, last_error_, "not_found");
+      return ok_reply(id, {{"chunks_freed", freed}});
+    }
+    if (op == "crash" || op == "restore") {
+      int rk = 0;
+      if (!rank_arg(rk)) return err_reply(id, "rank must be between 1 and " + std::to_string(world_size_ - 1));
+      if (op == "crash") crash_node(rk); else restore_node(rk);
+      return ok_reply(id);
+    }
+    if (op == "cut_add") {
+      int z = 0;
+      if (!zone_arg(z)) return err_reply(id, "zone must be A, B or C");
+      const double duration = req.at("duration_s").get<double>();
+      if (!(duration > 0)) return err_reply(id, "duration_s must be a positive number of seconds");
+      const double w = wall_now();
+      double start = 0;
+      if (req.contains("in_s")) {
+        const double delay = req["in_s"].get<double>();
+        if (!(delay >= 0)) return err_reply(id, "in_s must be 0 or more");
+        start = w + delay;
+      } else if (req.contains("at")) {
+        if (!parse_clock(req["at"].get<std::string>(), w, start)) return err_reply(id, "'at' needs a time like 18:30");
+      } else {
+        return err_reply(id, "give in_s (seconds from now) or at (HH:MM)");
+      }
+      const int cid = add_cut(z, start, duration);
+      note("cut #" + std::to_string(cid) + ": zone " + zone_name(z) + " loses power in " + fmt(start - w, 0) +
+           " s for " + fmt(duration, 0) + " s (dashboard)");
+      json body = {{"cut_id", cid}};
+      if (schedule_.has_total_blackout(kNumZones))
+        body["warning"] = "at some moment this schedule leaves no zone powered; one zone must stay on";
+      return ok_reply(id, body);
+    }
+    if (op == "cut_remove") {
+      const int cid = req.at("cut_id").get<int>();
+      if (!schedule_.remove(cid)) return err_reply(id, "no cut with id " + std::to_string(cid), "not_found");
+      save_schedule();
+      log_event("cut_removed", -1, "id=" + std::to_string(cid));
+      return ok_reply(id);
+    }
+    if (op == "power") {
+      int z = 0;
+      if (!zone_arg(z)) return err_reply(id, "zone must be A, B or C");
+      const double w = wall_now();
+      json body = json::object();
+      if (!req.at("on").get<bool>()) {
+        const int cid = add_cut(z, w, 10.0 * 365 * 24 * 3600);  // until power is switched on again
+        body["cut_id"] = cid;
+        note(std::string("zone ") + zone_name(z) + " has no power now (dashboard)");
+        if (schedule_.has_total_blackout(kNumZones))
+          body["warning"] = "no zone is powered any more; one zone must stay on";
+      } else {
+        const int n = schedule_.stop(z, w);
+        save_schedule();
+        body["ended"] = n;
+        note(std::string("power returns to zone ") + zone_name(z) + " (dashboard)");
+      }
+      return ok_reply(id, body);
+    }
+    if (op == "precopy") {
+      precopy_ = req.at("on").get<bool>();
+      if (!precopy_) std::fill(leaving_.begin(), leaving_.end(), 0);
+      log_event(precopy_ ? "precopy_on" : "precopy_off", -1, "");
+      return ok_reply(id, {{"precopy", precopy_}});
+    }
+    if (op == "lead") {
+      const double v = req.at("seconds").get<double>();
+      if (!(v >= 0)) return err_reply(id, "seconds must be 0 or more");
+      lead_ = v;
+      return ok_reply(id, {{"lead", lead_}});
+    }
+    if (op == "shutdown") {
+      quit_requested_ = true;
+      return ok_reply(id);
+    }
+    return err_reply(id, "unknown op '" + op + "'");
+  } catch (const json::exception& e) {
+    return err_reply(id, std::string("bad request: ") + e.what());
+  }
+}
+
 // ================================================================ self test
 
 int Coordinator::selftest(int megabytes) {
@@ -1267,6 +1619,47 @@ int Coordinator::selftest(int megabytes) {
     ok = get_file("selftest.bin", dst, s2);
     report(ok && files_equal(src, dst), "download still correct with one damaged replica");
     report(s2.bad_replicas >= 1, "damaged replica was detected by its SHA-256");
+  }
+
+  // Delete (Phase 4): a chunk that another file also uses survives, the others disappear from disk.
+  {
+    const std::string src2 = (tmp / "selftest_b.bin").string();
+    write_random_file(src2, 2 * std::size_t(kChunkSize), 42);  // same bytes as the first 2 chunks
+    report(put_file(src2, "selftest_b.bin"), "upload a second file that shares chunks with the first");
+    const std::set<std::string> first_chunks(files_["selftest.bin"].chunks.begin(),
+                                             files_["selftest.bin"].chunks.end());
+    const std::set<std::string> second_chunks(files_["selftest_b.bin"].chunks.begin(),
+                                              files_["selftest_b.bin"].chunks.end());
+    int exclusive = 0;
+    std::vector<std::pair<int, std::string>> on_disk;  // where the chunks to be freed are stored
+    for (const auto& h : first_chunks) {
+      if (second_chunks.count(h)) continue;
+      ++exclusive;
+      for (int r : chunks_[h].replicas) on_disk.emplace_back(r, h);
+    }
+    const std::size_t chunks_before = chunks_.size();
+    int freed = 0;
+    report(delete_file("selftest.bin", freed) && freed == exclusive,
+           "rm frees only the chunks that no other file uses");
+    report(!files_.count("selftest.bin") && chunks_.size() == chunks_before - std::size_t(exclusive),
+           "the metadata forgets the file and its chunks");
+    auto gone = [&] {
+      for (const auto& [r, h] : on_disk)
+        if (fs::exists(fs::path(data_dir_) / ("node_" + std::to_string(r)) / (h + ".chunk"))) return false;
+      return true;
+    };
+    report(wait_until(gone, 3.0), "the freed chunk files disappear from the nodes' disks");
+    std::remove(dst.c_str());
+    GetStats s3;
+    ok = get_file("selftest_b.bin", dst, s3);
+    report(ok && files_equal(src2, dst), "the file that shared chunks still downloads byte-identical");
+    report(delete_file("selftest_b.bin", freed) && freed == int(second_chunks.size()),
+           "deleting the second file frees its remaining chunks");
+    report(chunks_.size() == chunks_before - std::size_t(exclusive) - second_chunks.size(),
+           "no chunk of the test is left in the metadata");
+    int none = 0;
+    report(!delete_file("selftest.bin", none), "deleting an unknown file is refused");
+    std::remove(src2.c_str());
   }
 
   std::remove(dst.c_str());
@@ -1713,6 +2106,7 @@ bool Coordinator::execute(const std::vector<std::string>& a, int& rc) {
     std::printf("commands:\n"
                 "  put <path> [name]     store a file (name defaults to the file name)\n"
                 "  get <name> <out>      download a file\n"
+                "  rm <name>             delete a file (chunks no other file uses are freed)\n"
                 "  ls                    list stored files\n"
                 "  status                per-node chunk counts\n"
                 "  nodes                 node states (ALIVE/LEAVING/OFF/DEAD) and last heartbeat\n"
@@ -1748,6 +2142,9 @@ bool Coordinator::execute(const std::vector<std::string>& a, int& rc) {
     } else {
       rc = 1;
     }
+  } else if (cmd == "rm" && a.size() >= 2) {
+    int freed = 0;
+    if (!delete_file(a[1], freed)) rc = 1;
   } else if (cmd == "ls") {
     list_files();
   } else if (cmd == "status") {
@@ -1852,9 +2249,31 @@ int Coordinator::run(const std::vector<std::string>& command, const std::string&
     std::thread(reader_thread, iq).detach();
   }
 
+  if (bridge_port_ > 0) {
+    bridge_ = std::make_unique<Bridge>();
+    std::string err;
+    if (!bridge_->start(bridge_port_, err)) {
+      std::printf("error: bridge: %s\n", err.c_str());
+      bridge_.reset();
+      shutdown_nodes();
+      return 2;
+    }
+    std::printf("bridge listening on 127.0.0.1:%d (stops on 'quit' or the bridge op 'shutdown')\n",
+                bridge_->port());
+    log_event("bridge_start", -1, "port=" + std::to_string(bridge_->port()));
+  }
+
   int rc = 0;
   for (;;) {
     poll_events();
+    if (quit_requested_) break;
+
+    if (!heavy_q_.empty()) {  // put / get / delete from the dashboard, one at a time
+      Bridge::Request r = std::move(heavy_q_.front());
+      heavy_q_.pop_front();
+      bridge_->reply(r.conn, handle_request(r.msg));
+      continue;
+    }
 
     std::vector<std::string> args;
     bool have = false, finished = false;
@@ -1879,7 +2298,7 @@ int Coordinator::run(const std::vector<std::string>& command, const std::string&
         std::printf("sv> ");
         std::fflush(stdout);
       }
-    } else if (finished) {
+    } else if (finished && !bridge_) {  // with a bridge, the end of stdin does not stop us (D-032)
       break;
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -1887,6 +2306,7 @@ int Coordinator::run(const std::vector<std::string>& command, const std::string&
   }
 
   finish_repairs(15.0);  // never leave a half-finished copy behind
+  if (bridge_) bridge_->stop();
   if (meta_dirty_) save_metadata();
   log_event("coordinator_stop", -1, "");
   shutdown_nodes();

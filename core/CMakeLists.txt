@@ -17,6 +17,7 @@ find_package(OpenMP REQUIRED COMPONENTS CXX)
 add_executable(shardvault
   src/main.cpp
   src/coordinator.cpp
+  src/bridge.cpp
   src/storage_node.cpp
 )
 
@@ -47,3 +48,14 @@ foreach(t test_sha256 test_chunk_store test_health_tracker test_repair_planner t
   set_target_properties(${t} PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
   add_test(NAME ${t} COMMAND ${t})
 endforeach()
+
+# Bridge test: loopback sockets, needs Winsock but no MPI.
+add_executable(test_bridge tests/test_bridge.cpp src/bridge.cpp)
+target_include_directories(test_bridge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                               ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
+target_compile_options(test_bridge PRIVATE -Wall -Wextra)
+if(WIN32)
+  target_link_libraries(test_bridge PRIVATE ws2_32)
+endif()
+set_target_properties(test_bridge PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+add_test(NAME test_bridge COMMAND test_bridge)

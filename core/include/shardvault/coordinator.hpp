@@ -7,11 +7,14 @@
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "shardvault/bridge.hpp"
 #include "shardvault/config.hpp"
 #include "shardvault/health_tracker.hpp"
 #include "shardvault/repair_planner.hpp"
@@ -49,6 +52,10 @@ class Coordinator {
   // shell on stdin. Returns the process exit code. Always shuts the storage nodes down.
   int run(const std::vector<std::string>& command, const std::string& script_path);
 
+  // Phase 4: with a port > 0, run() also serves the dashboard bridge (127.0.0.1:port) and keeps
+  // running when stdin ends. It stops on `quit` or on the bridge op `shutdown`.
+  void enable_bridge(int port) { bridge_port_ = port; }
+
  private:
   using Clock = std::chrono::steady_clock;
 
@@ -67,6 +74,7 @@ class Coordinator {
   void print_status() const;
   void print_nodes();
   void print_health();
+  bool delete_file(const std::string& name, int& chunks_freed);  // Phase 4: rm
   int selftest(int megabytes);
   int faulttest(int megabytes);
   int cuttest(bool precopy_on, int megabytes);
@@ -77,6 +85,22 @@ class Coordinator {
   int add_cut(int zone, double start_wall, double duration);
   void print_cuts() const;
   void save_schedule();
+
+  // ---- bridge (Phase 4). Threads of the Bridge only do sockets; every request is run here,
+  // on the main thread, which is the only one that calls MPI.
+  void serve_bridge();                                          // called by poll_events
+  nlohmann::json handle_request(const nlohmann::json& req);     // quick and heavy ops
+  static bool is_heavy_op(const std::string& op);
+  nlohmann::json nodes_json();
+  nlohmann::json zones_json() const;
+  nlohmann::json cuts_json() const;
+  nlohmann::json health_json() const;
+  nlohmann::json files_json() const;
+  nlohmann::json events_json(uint64_t since) const;
+  nlohmann::json snapshot_json();
+  // Prints a message like printf and remembers it (without "error: " and the newline) in
+  // last_error_, so the bridge can return the reason of a failed put/get/delete.
+  void errorf(const char* fmt, ...) __attribute__((format(gnu_printf, 2, 3)));
 
   // ---- failure simulation
   void crash_node(int rank);
@@ -174,6 +198,23 @@ class Coordinator {
   double unavail_seconds_ = 0;           // chunk-seconds with no powered copy
   int cnt_unavail_ = 0;
   std::ofstream events_;
+
+  // bridge (Phase 4)
+  struct EventRec {
+    uint64_t id;
+    double t;
+    std::string event;
+    int node;
+    std::string detail;
+  };
+  int bridge_port_ = 0;                      // 0 = no bridge
+  std::unique_ptr<Bridge> bridge_;
+  std::deque<Bridge::Request> heavy_q_;      // put / get / delete / shutdown wait here, one at a time
+  bool serving_ = false;                     // re-entrancy guard of serve_bridge
+  bool quit_requested_ = false;              // set by the bridge op `shutdown`
+  std::string last_error_;
+  std::deque<EventRec> event_ring_;          // the last 500 events, for the dashboard feed
+  uint64_t next_event_id_ = 1;
 
   // test hook: called before each upload batch is sent (used by faulttest)
   std::function<void(std::size_t)> before_batch_hook_;
