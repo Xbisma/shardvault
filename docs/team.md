@@ -34,5 +34,5 @@ Rules:
 | 2 | Heartbeats, failure detection, automatic repair | ✅ done (pending merge) |
 | 3 | Power zones, schedule, pre-emptive replication, trimming | ✅ done (pending merge) |
 | 4 | TCP bridge, FastAPI API, React dashboard, file delete | ✅ done (pending merge) |
-| 5 | Experiments E1–E5 | 🟡 tools done; fixes found by the first run (5b) done; final full run on AC power pending |
+| 5 | Experiments E1–E5 | ✅ done (final run 2026-12-21; pending merge) |
 | 6 | Report, slides, demo | planned (`docs/plans/phase-6.md`) |
