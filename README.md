@@ -2,18 +2,17 @@
 
 **Cloud storage that gets ready _before_ the electricity goes.**
 
-*Design and Implementation of a Fault-Tolerant Distributed Cloud Storage System using MPI and OpenMP*
-CS-426L Parallel and Distributed Computing Lab, Air University
+_Design and Implementation of a Fault-Tolerant Distributed Cloud Storage System using MPI and OpenMP_
 
 ShardVault works like a small Google Drive spread over several computers. It cuts each file into
 1 MB chunks and keeps three copies of every chunk, one in each of three **power zones**.
 It also knows the **load-shedding schedule**: before a zone loses power, it copies that zone's chunks to nodes that will stay on.
 
-| | |
-|---|---|
-| **MPI** | 7 processes: 1 coordinator + 6 storage nodes. Chunks, acks, heartbeats and repairs are MPI messages. |
-| **OpenMP** | SHA-256 fingerprints of many chunks computed in parallel. |
-| **Dashboard** | React + FastAPI: upload/download, see nodes, crash a node, add a power cut. |
+|               |                                                                                                      |
+| ------------- | ---------------------------------------------------------------------------------------------------- |
+| **MPI**       | 7 processes: 1 coordinator + 6 storage nodes. Chunks, acks, heartbeats and repairs are MPI messages. |
+| **OpenMP**    | SHA-256 fingerprints of many chunks computed in parallel.                                            |
+| **Dashboard** | React + FastAPI: upload/download, see nodes, crash a node, add a power cut.                          |
 
 ## Quick start (Windows)
 
