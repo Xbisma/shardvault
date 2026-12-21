@@ -9,7 +9,7 @@
 | Member 3 | `@...` | FastAPI bridge client, React dashboard, demo script |
 | Everyone | | docs, testing, final report & slides |
 
-*(Fill in names and GitHub usernames.)*
+Team: Bisma Maheen, Jawad Mansoor, Tania Khawar. *(Still to fill in: GitHub usernames and which member owns which area; the report's Appendix B has the same placeholders.)*
 
 ## Git workflow
 
@@ -35,4 +35,4 @@ Rules:
 | 3 | Power zones, schedule, pre-emptive replication, trimming | ✅ done (pending merge) |
 | 4 | TCP bridge, FastAPI API, React dashboard, file delete | ✅ done (pending merge) |
 | 5 | Experiments E1–E5 | ✅ done (final run 2026-12-21; pending merge) |
-| 6 | Report, slides, demo | planned (`docs/plans/phase-6.md`) |
+| 6 | Report, slides, demo | 🟡 drafts done (`report/`, `docs/demo-script.md`); review, placeholders and browser rehearsal pending |
