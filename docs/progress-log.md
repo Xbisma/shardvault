@@ -213,3 +213,8 @@ One entry per working session, newest at the bottom. Template:
 **Done:** ran the demo steps of `docs/demo-script.md` once through the FastAPI endpoints against a real 7-rank cluster (ports 7072 / 8010, temporary data folder, 200 MB file): upload, crash and repair, a cut with pre-copy OFF and ON, download during the cut, delete. All steps behaved as the script says (numbers are in the script). The processes started for this were stopped afterwards.
 **Not verified:** the browser screen itself (layout, colours, countdowns, the chart); no browser tool was available. Still to do by a team member: one rehearsal in the browser, screenshots, a backup video.
 
+## 2026-12-21: Team guide
+**Who:** with Claude Code
+**Done:** `docs/team-guide.md`, a step-by-step guide for teammates: what the project is (plain words), tools to install, Git and GitHub setup, cloning `Xbisma/shardvault`, one-time project setup (build, backend venv, frontend packages), running it (dashboard, shell, demos), testing (`test.ps1` and each part, with the expected output), experiments and report rebuild, the daily Git workflow, a project map, troubleshooting and a glossary. Commands and expected outputs were taken from the scripts and `setup.md`; the install steps were not re-run on a clean machine.
+**Note:** the README "Status" section still says Phase 5 is pending and does not link the guide; left unchanged (the README is edited by the owner).
+
