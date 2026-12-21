@@ -316,6 +316,16 @@ def main() -> int:
         md += ["```", env.read_text(encoding="utf-8-sig").strip(), "```", ""]
     for f in (e1, e2, e3, e4, e5):
         f(root, md)
+    disturbed = [(d.name, r) for d in sorted(root.glob("e?")) for r in read(d / "disturbed.csv")]
+    md += ["## Disturbed runs", "",
+           "A run is disturbed when the coordinator paused for more than 5 s (normal: below 0.4 s), because the machine "
+           "paused a process. Such runs are kept here, repeated, and not used in the tables above.", ""]
+    if disturbed:
+        md += ["| experiment | run | longest pause of the coordinator (s) |", "|---|---|---|"]
+        md += [f"| {e.upper()} | {r['what']} | {r['max_poll_gap_s']} |" for e, r in disturbed]
+    else:
+        md.append("None: every run had a coordinator pause below 5 s.")
+    md.append("")
     (root / "summary.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     print(f"  wrote {root / 'summary.md'}")
     return 0

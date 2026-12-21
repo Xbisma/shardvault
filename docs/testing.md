@@ -20,6 +20,8 @@
 - `scripts\test.ps1` runs all of this; `scripts\test.ps1 -Quick` skips faulttest, bridgetest and cuttest.
 - Demo: `scripts\demo_blackout.ps1` (Phase 3, blackout with pre-copy on and off) and `scripts\demo_failure.ps1` runs a short crash, repair and restore story and prints `events.csv`.
 
+> **Disturbed runs (D-040):** a run in which the coordinator paused for more than 5 s is kept in `<exp>\\disturbed.csv`, repeated, and listed in `summary.md`; the tables use only undisturbed runs.
+>
 > **How to run (Phase 5):** `.\scripts\experiments.ps1` (all, 5 runs, about 40 min, on AC power) or `-Only E1,E5`, `-Runs n`, `-Quick` (smoke sizes, about 4 min). Each configuration runs on a fresh temp data folder. Output: `experiments/<exp>/results.csv` + PNG, `experiments/summary.md` (mean and min to max), `experiments/env.txt` (machine state). Decisions D-033 to D-036.
 
 ## E1: Pre-emptive replication vs reactive repair (main experiment)
