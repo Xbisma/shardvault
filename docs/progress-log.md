@@ -180,3 +180,17 @@ One entry per working session, newest at the bottom. Template:
 **Not done / next:**
 - The results in `experiments/` are still the **old battery run** (committed earlier); the new full run was written over them in the working tree (`git status` shows them modified) but contains the two disturbed E1 runs: **do not commit them**. A new full run with the updated runner is needed after these changes are committed; the laptop was on battery again at the end of this session.
 - Team names, course details, dashboard screenshots, then Phase 6.
+
+## 2026-12-21: Phase 5 closed: final full experiment run
+**Who:** with Claude Code
+**Done:**
+- Full `experiments.ps1` on commit 5755b19 (clean tree, AC power, nothing else running): 28.3 min, exit 0, every sanity check passed. `disturbed.csv` was not created; `summary.md` reports no disturbed runs (largest coordinator pause below 0.3 s in E1).
+- Results table filled in `docs/testing.md`; Phase 5 row in `docs/team.md` set to done.
+
+**Results:** E1 at-risk chunk-seconds 912 (OFF) vs 0 (ON), worst read 2073 ms vs 78 ms, protected 2.4 s after the lead start. E2 speedup 3.97x on 8 threads. E3 one copy 111 to 186 MB/s upload, 3 copies 60 to 75 MB/s. E4 upload 189 / 105 / 76 MB/s for N = 1 / 2 / 3, disk exactly N x size. E5 detection 2.4 s, repair 1.26 s for 256 MB. The earlier long coordinator stalls (D-040) did not recur; their cause is still unknown.
+
+**Not done / next:**
+- The new `experiments/` files are not committed yet (owner to commit, suggested branch `feat/exp-final-results`). `README.md` also shows an uncommitted formatting change that removes the course line; check it before committing.
+- Dashboard still not looked at in a browser (`demo.md` section 7); team names and GitHub users in `docs/team.md`, course details, screenshots.
+- Phase 6: report, slides, demo (plan in `docs/plans/phase-6.md`, needs approval).
+

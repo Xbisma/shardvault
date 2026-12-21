@@ -1,6 +1,6 @@
 # Testing & Experiments
 
-> Status: **Phase 5 tools done**; the Results table is filled from `experiments/summary.md` after the final full run.
+> Status: **Phase 5 done**: final full run on 2026-12-21 (AC power, clean tree, commit `5755b19`, 28 min, 5 runs per configuration, no disturbed runs). Full tables in `experiments/summary.md`.
 > Raw results go to `experiments/<name>/results.csv` and plots to `experiments/<name>/*.png`.
 
 ## Functional tests (continuous)
@@ -82,10 +82,14 @@ Several runs, plus the complete `test.ps1`. These are smoke numbers on one lapto
 
 ## Results
 
+Final full run, 2026-12-21, one laptop (i5-1145G7, 4 cores / 8 threads, 16 GB), all MPI ranks on the same machine. Values are means (min to max in `experiments/summary.md`).
+
 | Exp | Date | Result summary | Data |
 |---|---|---|---|
-| E1 | | | |
-| E2 | | | |
-| E3 | | | |
-| E4 | | | |
-| E5 | | | |
+| E1 | 2026-12-21 | Blackout, 256 MB, 60 s cut, 30 s lead. At-risk chunk-seconds: 912 with pre-copy OFF, **0** with ON (5 of 5 runs). All 262 chunks protected 2.4 s after the lead window started. Worst probe read 2073 ms (OFF) vs 78 ms (ON). No unavailable chunks in either mode. | `experiments/e1/` |
+| E2 | 2026-12-21 | OpenMP SHA-256, 256 MB: 242 MB/s on 1 thread, 958 MB/s on 8. Speedup 1.84 / 3.25 / 3.97 for 2 / 4 / 8 threads (efficiency 0.50 at 8: 4 physical cores). | `experiments/e2/` |
+| E3 | 2026-12-21 | Scaling with 1 to 6 nodes. One copy: upload 111 to 186 MB/s. Min(3, nodes) copies: upload 103 (1 node), 80 (2), 60 (3), 69 to 75 (4 to 6) MB/s. All nodes share one machine, so this shows protocol behaviour, not network scaling. | `experiments/e3/` |
+| E4 | 2026-12-21 | Replication overhead, 256 MB, 6 nodes. Upload 189 / 105 / 76 MB/s for 1 / 2 / 3 copies; download 330 / 180 / 174 MB/s; disk exactly 256 / 512 / 768 MB. | `experiments/e4/` |
+| E5 | 2026-12-21 | Crash recovery of one node: detection 2.4 s; repair 0.35 / 0.63 / 1.26 s for 64 / 128 / 256 MB (about 100 MB/s); total 2.7 to 3.7 s. | `experiments/e5/` |
+
+Limits: single machine (no real network), 1 MB chunks, 5 runs each. E1 timeline samples pause during a probe timeout (see the Phase 5 log).
