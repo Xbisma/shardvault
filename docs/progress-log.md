@@ -194,3 +194,22 @@ One entry per working session, newest at the bottom. Template:
 - Dashboard still not looked at in a browser (`demo.md` section 7); team names and GitHub users in `docs/team.md`, course details, screenshots.
 - Phase 6: report, slides, demo (plan in `docs/plans/phase-6.md`, needs approval).
 
+## 2026-12-21: Phase 6: report, slides and demo script (drafts)
+**Who:** with Claude Code. Plan: `docs/plans/phase-6.md` (approved). Team: Bisma Maheen, Jawad Mansoor, Tania Khawar.
+**Done:**
+- `report/make_tables.py` reads `experiments/summary.md` and cross-checks the headline numbers against the `results.csv` files (stops on any difference); `report/make_figures.py` draws the architecture, upload sequence and blackout schematic and copies the six experiment plots; `report/build_report.py` builds `report/ShardVault_Report.docx` (15 pages) and `report/build_slides.py` builds `report/ShardVault_Slides.pptx` (14 slides, speaker notes). `report/check_report.py` compares every experiment table cell in the report with `summary.md` (all rows match). Own venv: `report/.venv` (python-docx, python-pptx, matplotlib, pymupdf).
+- Rendered both files through Word and PowerPoint to PDF and looked at every page; fixed overlaps, orphaned table headers, raw markup in text and an over-strong claim (the E5 maximum total is 4.04 s, so the text now says "about 3.68 s on average").
+- `docs/demo-script.md`: 6-minute script, pre-flight checklist, recovery table. `scripts\demo_blackout.ps1` (text fallback) was run: both modes, 1 min 26 s, download identical.
+- Following the owner's decision, `README.md` was left as the owner edited it (course line removed); the course, instructor and university are placeholders in the report and slides.
+
+**Not verified / open:**
+- The dashboard steps of the demo were never run in a browser (still the Phase 4 item); rehearse once, take screenshots (none are in the report yet) and record a backup video.
+- Placeholders (highlighted yellow): course, instructor, university, per-member contributions (Appendix B), the course rule on stating AI assistance.
+- Design statements in the report come from `docs/` and the code; please read sections 3 and 4 against your own knowledge before submitting.
+- The experiments were run on one machine (stated in the report).
+
+## 2026-12-21: Phase 6 (continued): demo flow run against the real stack
+**Who:** with Claude Code
+**Done:** ran the demo steps of `docs/demo-script.md` once through the FastAPI endpoints against a real 7-rank cluster (ports 7072 / 8010, temporary data folder, 200 MB file): upload, crash and repair, a cut with pre-copy OFF and ON, download during the cut, delete. All steps behaved as the script says (numbers are in the script). The processes started for this were stopped afterwards.
+**Not verified:** the browser screen itself (layout, colours, countdowns, the chart); no browser tool was available. Still to do by a team member: one rehearsal in the browser, screenshots, a backup video.
+
