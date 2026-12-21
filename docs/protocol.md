@@ -156,7 +156,7 @@ file entry) are still read and converted.
 `time_s,event,node,detail`, appended by the coordinator (time is seconds since it started). Events:
 `coordinator_start`, `crash_cmd`, `restore_cmd`, `node_dead`, `node_alive`, `repair_start`, `repair_done`
 (with `seconds=`), `repair_failed`, `repair_cancelled`, `recovered` (with `seconds=` since the failure),
-`coordinator_stop`. Phase 5b adds `coordinator_stall` (`gap=`: the coordinator did not look for messages for longer than 1.5 s, so the nodes got a fresh heartbeat timeout; D-037) and `upload_discarded` (`copies_removed=`: a failed upload deleted its stray copies; D-038); `node_dead` now carries `silent=` (age of the last heartbeat) and `poll_gap=`. Phase 4 adds `file_deleted` (`name=`, `chunks_freed=`) and `bridge_start` (`port=`). Phase 3 adds: `cut_scheduled`, `cut_removed`, `precopy_on`, `precopy_off`, `node_leaving`
+`coordinator_stop`. Phase 5b adds `coordinator_stall` (`gap=`, `heartbeats_waiting=`: the coordinator did not look for messages for longer than 1.5 s, so the nodes got a fresh heartbeat timeout, and this many heartbeats were already queued when it woke up; D-037) and `upload_discarded` (`copies_removed=`: a failed upload deleted its stray copies; D-038); `node_dead` now carries `silent=` (age of the last heartbeat) and `poll_gap=`. Phase 4 adds `file_deleted` (`name=`, `chunks_freed=`) and `bridge_start` (`port=`). Phase 3 adds: `cut_scheduled`, `cut_removed`, `precopy_on`, `precopy_off`, `node_leaving`
 (`lead=`), `power_off`, `power_on` (`zone=`), `protected` (`seconds=` since the lead window started),
 `unprotected_at_cut` (`chunks=`), `trim` (node = the node that lost the copy, detail = chunk id), `trim_done`
 (`copies=`). The dashboard (Phase 4) and the experiments (Phase 5) read this file.
@@ -259,3 +259,4 @@ Experiment commands print machine-readable lines; `scripts\experiments.ps1` pars
 - `SAMPLE t=<s from the cut start> c0= c1= c2= c3=` (cuttest, once per second): chunks by number of copies on
   physically powered nodes (c3 = 3 or more). The loop also runs the probe reads, so samples pause while a read waits
   for a timeout (up to 2 s).
+- `max_poll_gap_s=` (bench, cuttest, recoverytest `RESULT` lines): the longest pause of the coordinator between two looks at its messages during the measured part. Normal: below 0.4 s. `stalls=` (cuttest) counts gaps above 1.5 s.

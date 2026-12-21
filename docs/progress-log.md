@@ -166,3 +166,17 @@ One entry per working session, newest at the bottom. Template:
 - The fixes must be committed (the runner refuses a dirty tree), then the **full experiment run on AC power from the clean commit** (about 45 min, nothing else running), then the plot review and the Results table.
 - `docs/team.md`: names and GitHub users are still placeholders (needed from the team).
 - Phase 6: report, slides, demo script.
+
+## 2026-12-20: Phase 5b (continued): first full run on the fixed code, stalls in E1
+**Who:** with Claude Code
+**Done:**
+- Full `experiments.ps1` on commit 0bd420e (merged fixes, AC power, clean tree): 34 min, E2 to E5 clean, **E1 pre-copy OFF runs 1 and 5 disturbed**: the coordinator paused for 283 s and 126 s in the middle of the cut (`max_poll_gap_s`; the other eight E1 runs 0.15 s). The stall guard worked (no false deaths, `stalls=1`); the cut ended 241 s / 117 s late, so those runs measure nothing. The runner had written the rows anyway.
+- Looked for the cause: a watcher script (not in the repo) repeated E1 OFF and would attach `gdb` to all 7 processes after 6 s of silence. 18 runs: one 11 s pause (below the first trigger of 40 s, no stacks), no long one. Cause **not found** and not proven to be external; recorded honestly in D-040.
+- Runner (D-040): disturbed runs (gap > 5 s) go to `disturbed.csv`, are repeated up to 3 times and listed in `summary.md`; real failures are never retried. `max_poll_gap_s` is now in every MPI result line (also `recoverytest`). Tested both ways: a normal quick run passes; with the threshold forced to 0.05 s every run is logged as disturbed, repeated 3 times and the run fails loudly.
+- `coordinator_stall` now also records `heartbeats_waiting=` (how many heartbeats were queued: a coordinator-only pause leaves many, a frozen machine none) and prints a note; `SAMPLE` lines are flushed. No behaviour change.
+
+**Results:** `faulttest` (6 scenarios), unit tests and `test.ps1 -Quick` pass.
+
+**Not done / next:**
+- The results in `experiments/` are still the **old battery run** (committed earlier); the new full run was written over them in the working tree (`git status` shows them modified) but contains the two disturbed E1 runs: **do not commit them**. A new full run with the updated runner is needed after these changes are committed; the laptop was on battery again at the end of this session.
+- Team names, course details, dashboard screenshots, then Phase 6.

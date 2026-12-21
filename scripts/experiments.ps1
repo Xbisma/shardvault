@@ -140,6 +140,40 @@ if ($Only -contains 'E2') {
   }
 }
 
+# ================================================================ disturbed runs
+# The machine sometimes pauses a whole process for seconds to minutes (seen: 11 s, 126 s, 283 s). The coordinator
+# measures the longest gap between two looks at its messages (max_poll_gap_s, normally below 0.4 s). A run with a gap
+# above $MaxGap s is "disturbed": it is written to <exp>\disturbed.csv (never dropped silently) and done again, up
+# to 3 attempts. A run that fails with a normal gap is a REAL failure: no retry, a failed check, no CSV row.
+$MaxGap = if ($env:SV_MAXGAP) { [double]$env:SV_MAXGAP } else { 5.0 }   # SV_MAXGAP only exists to test this logic
+$script:disturbedCount = 0
+function Test-Disturbed($h) { return (Num $h.max_poll_gap_s) -gt $MaxGap }
+function Add-Disturbed([string]$dir, [string]$what, $h) {
+  Add-Row "$dir\disturbed.csv" ([ordered]@{ what = $what; max_poll_gap_s = $h.max_poll_gap_s; ok = $h.ok })
+  $script:disturbedCount++
+  Write-Host "    DISTURBED: $what paused $($h.max_poll_gap_s) s; kept in disturbed.csv, repeating" -ForegroundColor Yellow
+}
+
+# bench with $Runs clean runs: repeats the missing ones when some were disturbed. Returns the accepted rows.
+function Invoke-BenchSeries([string]$d, [string]$log, [int]$ranks, [int]$replicas, [int]$mb, [string]$label) {
+  $have = @()
+  for ($attempt = 1; $attempt -le 3 -and $have.Count -lt $Runs; $attempt++) {
+    $need = $Runs - $have.Count
+    $r = Invoke-Cluster $log $ranks @('--replicas', "$replicas", 'bench', "$mb", "$need")
+    $res = @($r.Lines | Where-Object { $_ -like 'RESULT *' })
+    if ($res.Count -ne $need) { Check $false "${label}: $($res.Count) of $need runs finished"; }
+    foreach ($line in $res) {
+      $h = Parse-Kv $line
+      if (Test-Disturbed $h) { Add-Disturbed $d "$label run $($h.run)" $h; continue }
+      if ($h.ok -ne '1') { Check $false "${label}: a run failed (upload or download wrong); not written to the CSV"; continue }
+      $h['run'] = "$($have.Count + 1)"
+      $have += , $h
+    }
+  }
+  Check ($have.Count -eq $Runs) "${label}: $($have.Count) of $Runs clean runs"
+  return $have
+}
+
 # ================================================================ E3: scaling with storage nodes
 if ($Only -contains 'E3') {
   $d = Start-Exp 'E3' "throughput with 1-6 storage nodes, $($cfg.E3MB) MB, $Runs run(s)"
@@ -147,12 +181,8 @@ if ($Only -contains 'E3') {
   foreach ($series in @(@{ name = 'one copy'; rep = 1 }, @{ name = 'min(3, nodes) copies'; rep = 3 })) {
     for ($k = 2; $k -le 7; $k++) {
       Write-Host "  $($k - 1) node(s), $($series.name)"
-      $r = Invoke-Cluster $log $k @('--replicas', "$($series.rep)", 'bench', "$($cfg.E3MB)", "$Runs")
-      $res = @($r.Lines | Where-Object { $_ -like 'RESULT *' })
-      Check ($r.Rc -eq 0 -and $res.Count -eq $Runs) "$($k - 1) node(s), $($series.name): $($res.Count) of $Runs runs correct"
-      foreach ($line in $res) {
-        $h = Parse-Kv $line
-        if ($h.ok -ne '1') { Write-Host "    run $($h.run) failed: not written to the CSV" -ForegroundColor Red; continue }
+      $rows = Invoke-BenchSeries $d $log $k $series.rep $cfg.E3MB "$($k - 1) node(s), $($series.name)"
+      foreach ($h in $rows) {
         Add-Row "$d\results.csv" ([ordered]@{ series = $series.name; run = $h.run; nodes = $h.nodes; replicas = $h.replicas; mb = $h.mb
             put_s = $h.put_s; put_mbps = $h.put_mbps; get_s = $h.get_s; get_mbps = $h.get_mbps; hash_s = $h.hash_s
             disk_mb = $h.disk_mb; max_poll_gap_s = $h.max_poll_gap_s })
@@ -167,13 +197,9 @@ if ($Only -contains 'E4') {
   $log = "$Out\logs\e4.log"; Remove-Item $log -ErrorAction SilentlyContinue
   foreach ($n in 1, 2, 3) {
     Write-Host "  $n cop$(if ($n -eq 1) { 'y' } else { 'ies' }) per chunk"
-    $r = Invoke-Cluster $log 7 @('--replicas', "$n", 'bench', "$($cfg.E4MB)", "$Runs")
-    $res = @($r.Lines | Where-Object { $_ -like 'RESULT *' })
-    Check ($r.Rc -eq 0 -and $res.Count -eq $Runs) "N=${n}: $($res.Count) of $Runs runs correct"
-    foreach ($line in $res) {
-      $h = Parse-Kv $line
-      if ($h.ok -ne '1') { Write-Host "    run $($h.run) failed: not written to the CSV" -ForegroundColor Red; continue }
-      $expect = $n * $cfg.E4MB
+    $rows = Invoke-BenchSeries $d $log 7 $n $cfg.E4MB "N=$n"
+    $expect = $n * $cfg.E4MB
+    foreach ($h in $rows) {
       Check ([math]::Abs((Num $h.disk_mb) - $expect) -le 0.05 * $expect) "N=$n run $($h.run): disk $($h.disk_mb) MB is about $n x $($cfg.E4MB) MB"
       Add-Row "$d\results.csv" ([ordered]@{ replicas = $n; run = $h.run; mb = $h.mb; put_s = $h.put_s; put_mbps = $h.put_mbps
           get_s = $h.get_s; get_mbps = $h.get_mbps; disk_mb = $h.disk_mb; max_poll_gap_s = $h.max_poll_gap_s })
@@ -188,17 +214,22 @@ if ($Only -contains 'E5') {
   foreach ($m in $cfg.E5MB) {
     for ($run = 1; $run -le $Runs; $run++) {
       Write-Host "  $m MB, run $run"
-      $r = Invoke-Cluster $log 7 @('recoverytest', "$m", '3')
-      $line = $r.Lines | Where-Object { $_ -like 'RESULT *' } | Select-Object -Last 1
-      Check ($r.Rc -eq 0 -and $line) "$m MB run ${run}: detected, repaired, data intact"
-      if ($line) {
-        $h = Parse-Kv $line
-        $det = Num $h.detect_s
-        Check ($det -ge 2.0 -and $det -le 4.5) "detection after $det s (expected 2 to 4.5 s)"
-        Add-Row "$d\results.csv" ([ordered]@{ mb = $m; run = $run; chunks_on_node = $h.chunks_on_node; mb_on_node = $h.mb_on_node
-            detect_s = $h.detect_s; repair_s = $h.repair_s; total_s = $h.total_s; copies_made = $h.copies_made
-            repairs_failed = $h.repairs_failed; repair_mbps = $h.repair_mbps })
+      $h = $null
+      for ($attempt = 1; $attempt -le 3 -and -not $h; $attempt++) {
+        $r = Invoke-Cluster $log 7 @('recoverytest', "$m", '3')
+        $line = $r.Lines | Where-Object { $_ -like 'RESULT *' } | Select-Object -Last 1
+        if (-not $line) { Check $false "$m MB run ${run}: no result (the test did not finish)"; break }
+        $hh = Parse-Kv $line
+        if (Test-Disturbed $hh) { Add-Disturbed $d "$m MB run $run" $hh; continue }
+        Check ($r.Rc -eq 0) "$m MB run ${run}: detected, repaired, data intact"
+        $h = $hh
       }
+      if (-not $h) { continue }
+      $det = Num $h.detect_s
+      Check ($det -ge 2.0 -and $det -le 4.5) "detection after $det s (expected 2 to 4.5 s)"
+      Add-Row "$d\results.csv" ([ordered]@{ mb = $m; run = $run; chunks_on_node = $h.chunks_on_node; mb_on_node = $h.mb_on_node
+          detect_s = $h.detect_s; repair_s = $h.repair_s; total_s = $h.total_s; copies_made = $h.copies_made
+          repairs_failed = $h.repairs_failed; repair_mbps = $h.repair_mbps; max_poll_gap_s = $h.max_poll_gap_s })
     }
   }
 }
@@ -211,16 +242,22 @@ if ($Only -contains 'E1') {
     $pair = @{}
     foreach ($mode in 'off', 'on') {
       Write-Host "  run $run, pre-copy $($mode.ToUpper())"
-      $r = Invoke-Cluster $log 7 @('cuttest', $mode, "$($cfg.E1MB)", "$($cfg.E1Cut)", "$($cfg.E1Lead)")
-      $line = $r.Lines | Where-Object { $_ -like 'RESULT *' } | Select-Object -Last 1
-      Check ($r.Rc -eq 0 -and $line) "run $run $($mode): schedule executed, data intact, back to 3 copies"
-      if (-not $line) { continue }
-      $h = Parse-Kv $line
+      $h = $null; $ok = $null
+      for ($attempt = 1; $attempt -le 3 -and -not $h; $attempt++) {
+        $r = Invoke-Cluster $log 7 @('cuttest', $mode, "$($cfg.E1MB)", "$($cfg.E1Cut)", "$($cfg.E1Lead)")
+        $line = $r.Lines | Where-Object { $_ -like 'RESULT *' } | Select-Object -Last 1
+        if (-not $line) { Check $false "run $run $($mode): the test did not finish"; break }
+        $hh = Parse-Kv $line
+        if (Test-Disturbed $hh) { Add-Disturbed $d "run $run $mode" $hh; continue }
+        Check ($r.Rc -eq 0) "run $run $($mode): schedule executed, data intact, back to 3 copies"
+        $h = $hh; $ok = $r
+      }
+      if (-not $h) { continue }
       $pair[$mode] = $h
       $row = [ordered]@{ run = $run }
       foreach ($k in $h.Keys) { $row[$k] = $h[$k] }
       Add-Row "$d\results.csv" $row
-      foreach ($s in ($r.Lines | Where-Object { $_ -like 'SAMPLE *' })) {
+      foreach ($s in ($ok.Lines | Where-Object { $_ -like 'SAMPLE *' })) {
         $p = Parse-Kv $s
         Add-Row "$d\timeline.csv" ([ordered]@{ run = $run; mode = $mode; t = $p.t; c0 = $p.c0; c1 = $p.c1; c2 = $p.c2; c3 = $p.c3 })
       }
@@ -233,6 +270,9 @@ if ($Only -contains 'E1') {
       Check ((Num $pair.on.at_risk_chunk_s) -lt (Num $pair.off.at_risk_chunk_s)) "run ${run}: ON has fewer at-risk chunk-seconds than OFF"
     }
   }
+}
+if ($script:disturbedCount -gt 0) {
+  Write-Host "`n$($script:disturbedCount) disturbed run(s) were repeated (see <exp>\disturbed.csv); they are listed in summary.md." -ForegroundColor Yellow
 }
 
 # ================================================================ plots

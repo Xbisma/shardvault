@@ -414,12 +414,14 @@ void Coordinator::poll_events() {
   max_poll_gap_ = std::max(max_poll_gap_, cur_poll_gap_);
   last_poll_t_ = t;
 
+  int drained = 0;  // heartbeats that were already waiting (tells a stall of the coordinator from a frozen machine)
   for (;;) {  // heartbeats
     int flag = 0;
     MPI_Status st;
     MPI_Iprobe(MPI_ANY_SOURCE, kTagHeartbeat, MPI_COMM_WORLD, &flag, &st);
     if (!flag) break;
     recv_message(st.MPI_SOURCE, kTagHeartbeat, &st);
+    ++drained;
     // A node whose zone has no power cannot have sent this (it was in flight when the power
     // went): in the real world it would never arrive, so it must not revive the node.
     if (power_off_[static_cast<std::size_t>(st.MPI_SOURCE)]) continue;
@@ -433,7 +435,10 @@ void Coordinator::poll_events() {
   if (cur_poll_gap_ > kStallGapSec) {
     tracker_.forgive(t);
     ++stalls_;
-    log_event("coordinator_stall", -1, "gap=" + fmt(cur_poll_gap_, 2) + "s");
+    log_event("coordinator_stall", -1,
+              "gap=" + fmt(cur_poll_gap_, 2) + "s heartbeats_waiting=" + std::to_string(drained));
+    note("the coordinator did not look for " + fmt(cur_poll_gap_, 1) + " s (" + std::to_string(drained) +
+         " heartbeats were waiting); nodes get a fresh timeout");
   }
   for (int r : tracker_.check(t)) on_node_dead(r, t);
 
@@ -2112,6 +2117,7 @@ int Coordinator::cuttest(bool precopy_on, int megabytes, double cut_s, double le
       int c[4] = {0, 0, 0, 0};
       for (const auto& kv : chunks_) ++c[std::min(3, powered_count(kv.second))];
       std::printf("SAMPLE t=%.2f c0=%d c1=%d c2=%d c3=%d\n", t - t_start, c[0], c[1], c[2], c[3]);
+      std::fflush(stdout);  // one line per second also tells a watcher that the coordinator is alive
       next_sample = std::max(next_sample + 1.0, now());
     }
     if (t >= next_probe) {
@@ -2285,6 +2291,7 @@ int Coordinator::recoverytest(int megabytes, int rank) {
     }
   const int repairs0 = repairs_done_, failed0 = repairs_failed_;
 
+  max_poll_gap_ = 0;  // the gap statistic covers the measured part only
   const double t_crash = now();
   crash_node(rank);
   const bool dead = wait_until([&] { return !up(rank); }, 10.0);
@@ -2298,10 +2305,10 @@ int Coordinator::recoverytest(int megabytes, int rank) {
 
   const int copies = repairs_done_ - repairs0;
   std::printf("RESULT mb=%d rank=%d chunks_on_node=%d mb_on_node=%.1f detect_s=%.3f repair_s=%.3f total_s=%.3f "
-              "copies_made=%d repairs_failed=%d repair_mbps=%.1f\n",
+              "copies_made=%d repairs_failed=%d repair_mbps=%.1f max_poll_gap_s=%.2f\n",
               megabytes, rank, held, held_mb, t_dead - t_crash, repaired ? t_rep - t_dead : -1.0,
               repaired ? t_rep - t_crash : -1.0, copies, repairs_failed_ - failed0,
-              repaired && t_rep > t_dead ? held_mb / (t_rep - t_dead) : 0.0);
+              repaired && t_rep > t_dead ? held_mb / (t_rep - t_dead) : 0.0, max_poll_gap_);
 
   restore_node(rank);
   report(wait_until([&] { return up(rank); }, 8.0), "node " + std::to_string(rank) + " restored");
