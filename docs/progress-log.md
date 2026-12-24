@@ -229,3 +229,14 @@ One entry per working session, newest at the bottom. Template:
 **Done:** rebuilt the dashboard after the redesign canvas (D-042): `src/components/City.tsx`, `src/components/Rooms.tsx`, `src/world.ts`, `src/useWorld.ts`; the old panels were removed. The coordinator's `files` reply now says which nodes hold each chunk, and there are two new events (`file_stored`, `file_downloaded`). Demo script, team guide and report section 3.7 updated. Four dashboard screenshots added to the report as Figures 4 to 7 (`report/figures/dashboard_*.png`); the old Figures 4 to 9 are now 8 to 13. The screenshots were taken on the stand-in for MPI described below.
 **Results:** compared with the canvas picture by picture at 1440 px and 390 px with the same data: the only differences are which window a chunk sits in and the chart's history. Every button was tried in a browser against a running cluster. Bridge end-to-end 8/8, backend 20, frontend tests 8, safetytest 17/17, selftest, faulttest (28 checks), bench, cuttest comparison and the unit tests pass.
 **Not verified:** same as above, the cluster was the stand-in for MPI (ranks as threads). A 200 MB file was tried on it too (upload 10.7 s, crash repaired in about 9 s, the page stayed smooth); the full demo script was not rehearsed.
+
+## 2026-12-24: New look for the slides
+**Who:** Jawad Mansoor, with Claude Code
+**Done:** `report/build_slides.py` rewritten: same 14 slides in the same order, same numbers (read from `tables.json`), same speaker notes, now in the dashboard's night-city look with editable diagrams and charts. New pictures: `report/figures/slides_*.jpg`. Slide 13 also names the six data-safety fixes (D-041).
+**Results:** all 14 slides checked as pictures in PowerPoint.
+
+## 2026-12-24: Full test on real MS-MPI
+**Who:** Jawad Mansoor, with Claude Code
+**Done:** installed MS-MPI 10.1 and the MSYS2 build tools (g++ 16.2, CMake 4.5.2, Ninja 1.13.2) on Jawad's laptop and ran `scripts\test.ps1` on branch `fix/data-safety`. This closes the open point of the two entries above (data-safety fixes, dashboard redesign), which had only been run on the stand-in for MPI.
+**Results:** ALL CHECKS PASSED in 202 s: unit tests 6/6, selftest, bench, faulttest, safetytest 17/17, bridge end-to-end 8/8, cuttest comparison (48 MB: at-risk 137.6 chunk-seconds without pre-copy, 0 with; slowest read 2060 ms and 69 ms), backend 20, frontend build, lint and 8 tests.
+**Not done:** E1 to E5 were not repeated after the fixes; the numbers in the report and slides are from the runs before them.
