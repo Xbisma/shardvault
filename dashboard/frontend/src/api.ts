@@ -1,4 +1,4 @@
-import type { EventRec, FileInfo, Snapshot } from './types'
+import type { ChunkInfo, EventRec, FileInfo, Snapshot } from './types'
 
 const BASE = '/api'
 
@@ -44,7 +44,7 @@ export const api = {
   snapshot: (signal?: AbortSignal) => request<Snapshot>('/snapshot', { signal }),
   events: (since: number, signal?: AbortSignal) =>
     request<{ events: EventRec[] }>(`/events?since=${since}`, { signal }),
-  files: () => request<{ files: FileInfo[] }>('/files'),
+  files: (signal?: AbortSignal) => request<{ files: FileInfo[]; chunk_map: ChunkInfo[] }>('/files', { signal }),
   deleteFile: (name: string) => request<{ chunks_freed: number }>(`/files/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   downloadUrl: (name: string) => `${BASE}/files/${encodeURIComponent(name)}`,
   crash: (rank: number) => request<unknown>(`/nodes/${rank}/crash`, { method: 'POST' }),
