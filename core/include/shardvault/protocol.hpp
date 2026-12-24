@@ -24,6 +24,8 @@ enum Tag : int {
   kTagShutdown = 9,     // C -> N : stop the node loop
   kTagControl = 10,     // C -> N : header.status is a Control command
   kTagReplicaAck = 11,  // N -> C : repair finished (status) or failed
+  kTagInventory = 12,   // N -> C : header + the 64-character ids of all chunks on the node's disk;
+                        //          sent once at start and every time the node comes back
 };
 
 // Simulated failures (header.status of a kTagControl message).

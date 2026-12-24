@@ -4,6 +4,7 @@
 
 #include <mpi.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <fstream>
@@ -109,6 +110,7 @@ class Coordinator {
   nlohmann::json cuts_json() const;
   nlohmann::json health_json() const;
   nlohmann::json files_json() const;
+  nlohmann::json chunk_map_json() const;  // which nodes hold each chunk
   nlohmann::json events_json(uint64_t since) const;
   nlohmann::json snapshot_json();
   // Prints a message like printf and remembers it (without "error: " and the newline) in
@@ -142,9 +144,11 @@ class Coordinator {
   // One definition of "usable", used everywhere (see repair_planner.hpp):
   bool up(int r) const { return tracker_.alive(r); }                     // can answer now
   bool staying(int r) const { return tracker_.alive(r) && !leaving_[static_cast<std::size_t>(r)]; }
-  // Physical truth kept by the power simulator (independent of what the coordinator believes):
+  // Physical truth kept by the power simulator (independent of what the coordinator believes).
+  // A folder written by more nodes than are running now also lists ranks that do not exist: no power.
   bool powered(int r) const {
-    return !simulated_crash_[static_cast<std::size_t>(r)] && !power_off_[static_cast<std::size_t>(r)];
+    return r < world_size_ && !simulated_crash_[static_cast<std::size_t>(r)] &&
+           !power_off_[static_cast<std::size_t>(r)];
   }
   bool any_leaving() const;
   const char* state_name(int rank) const;  // ALIVE / LEAVING / OFF / DEAD
@@ -157,13 +161,26 @@ class Coordinator {
   int unrepaired_chunks() const;  // chunks with a source but fewer staying copies than desired
   bool fully_repaired() const { return repairs_.empty() && unrepaired_chunks() == 0; }
   std::vector<int> place_chunk(std::vector<uint64_t>& pending);
-  bool fetch_chunk(int rank, const std::string& hash, uint32_t size, std::vector<uint8_t>& out);
+  // W: 2 copies, or 1 if the cluster is set up with a single copy or a single storage node.
+  // Nodes that are down do NOT lower it.
+  std::size_t write_quorum() const {
+    return static_cast<std::size_t>(std::min({kWriteQuorum, replicas_, world_size_ - 1}));
+  }
+  // `bad` is set when the node answered but its copy is missing or damaged (not when it was silent).
+  bool fetch_chunk(int rank, const std::string& hash, uint32_t size, std::vector<uint8_t>& out, bool& bad);
   void add_replica(const std::string& hash, int rank);
+  void drop_bad_copy(const std::string& hash, int rank);  // forget a damaged copy; repair makes a new one
+  int release_chunks(const std::vector<std::string>& hashes);  // frees those that no file uses any more
+  void send_delete(const std::string& hash, int rank);
+  void read_inventory(int rank, const std::vector<uint8_t>& msg);
+  void delete_unknown_copies();                 // chunk files on a node's disk that the metadata does not know
   // Phase 5b: chunk copies written by an upload that then failed. Sends a DELETE for every (chunk, node)
   // pair the metadata does not know, so a failed upload leaves no stray files on responsive nodes.
   void discard_strays(const std::vector<std::pair<std::string, int>>& strays);
   void load_metadata();
-  void save_metadata();
+  bool read_metadata(const std::string& path);  // false: missing or damaged (nothing is loaded)
+  bool save_metadata();                         // false: not written, tried again at the next poll
+  bool nodes_ready();                           // start: inventories received, metadata usable
   void shutdown_nodes();
   void log_event(const std::string& event, int node, const std::string& detail);
   void note(const std::string& message);
@@ -178,6 +195,11 @@ class Coordinator {
   std::map<std::string, ChunkInfo> chunks_;
   std::map<int, uint64_t> node_chunks_;  // rank -> number of chunk copies stored
   bool meta_dirty_ = false;
+  bool meta_found_ = false;              // metadata was read from disk at start
+  bool meta_save_failed_ = false;        // the last save failed (reported once)
+  std::string meta_error_;               // metadata exists but cannot be read: do not start
+  std::map<int, std::vector<std::string>> inventories_;  // rank -> chunks on its disk, not yet checked
+  std::size_t reads_done_ = 0;           // downloads so far: each one starts at other copies
   uint32_t next_seq_ = 1;                // global request ids (stale replies are recognisable)
 
   // repair engine
@@ -212,6 +234,7 @@ class Coordinator {
   bool protected_logged_ = true;         // `protected` already reported for this lead window
   double lead_started_ = -1;
   double last_protected_seconds_ = -1;
+  int last_cut_unprotected_ = 0;         // the same count, also taken when pre-copy is off (dashboard)
   int unprotected_at_cut_ = -1;          // chunks still without their staying copies at the last cut
   double last_power_off_t_ = -1, last_power_on_t_ = -1;
   uint64_t precopy_copies_ = 0, precopy_bytes_ = 0;  // repairs finished during a lead window

@@ -1,6 +1,6 @@
 # Run every automated check: build, C++ unit tests, MPI scenarios, backend tests.
-#   .\scripts\test.ps1          everything (about 4 minutes)
-#   .\scripts\test.ps1 -Quick   skip the long MPI scenarios (faulttest, cuttest, bridgetest)
+#   .\scripts\test.ps1          everything (about 5 minutes)
+#   .\scripts\test.ps1 -Quick   skip the long MPI scenarios (faulttest, safetytest, cuttest, bridgetest)
 [CmdletBinding()]
 param([switch]$Quick)
 $ErrorActionPreference = 'Stop'
@@ -27,13 +27,16 @@ mpiexec -n 7 "$root\build\shardvault.exe" --data-dir $tmp --replicas 2 bench 8 1
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 
 if ($Quick) {
-  Write-Host "`n(-Quick: faulttest, bridgetest and cuttest skipped)"
+  Write-Host "`n(-Quick: faulttest, safetytest, bridgetest and cuttest skipped)"
 } else {
   Write-Host "`n== MPI faulttest (7 ranks: crashes, failure detection, automatic repair; about 20 s)"
   $tmp = Join-Path $env:TEMP "shardvault_faulttest"
   if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
   mpiexec -n 7 "$root\build\shardvault.exe" --data-dir $tmp faulttest 16; if ($LASTEXITCODE -ne 0) { $fail++ }
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+
+  Write-Host "`n== Data safety (damaged metadata and copies, overwrites, fewer nodes, write quorum, strays; about 80 s)"
+  & "$root\scripts\safetytest.ps1"; if ($LASTEXITCODE -ne 0) { $fail++ }
 
   Write-Host "`n== Dashboard bridge end-to-end (real cluster + FastAPI; about 40 s)"
   & "$root\scripts\bridgetest.ps1"; if ($LASTEXITCODE -ne 0) { $fail++ }
@@ -47,12 +50,13 @@ Push-Location "$root\dashboard\backend"
 & .\.venv\Scripts\python -m pytest -q; if ($LASTEXITCODE -ne 0) { $fail++ }
 Pop-Location
 
-Write-Host "`n== Frontend (TypeScript build + lint)"
+Write-Host "`n== Frontend (TypeScript build + lint + tests)"
 Push-Location "$root\dashboard\frontend"
 if (Test-Path node_modules) {
   # through cmd: npm writes its "notice" lines to stderr, which PowerShell would show as errors
   cmd /c "npm run build 2>&1"; if ($LASTEXITCODE -ne 0) { $fail++ }
   cmd /c "npm run lint 2>&1"; if ($LASTEXITCODE -ne 0) { $fail++ }
+  cmd /c "npm test 2>&1"; if ($LASTEXITCODE -ne 0) { $fail++ }
 } else { Write-Host "node_modules missing: run npm install in dashboard\frontend (docs\setup.md)" -ForegroundColor Yellow; $fail++ }
 Pop-Location
 

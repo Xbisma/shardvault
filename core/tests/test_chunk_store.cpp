@@ -45,6 +45,9 @@ int main() {
     expect(!store.remove(h), "removing an absent chunk reports false, no crash");
     expect(store.put(h, data.data(), data.size()) && store.has(h), "a removed chunk can be stored again");
 
+    { std::ofstream(dir / "half.chunk.tmp") << "x"; }
+    expect(store.list() == std::vector<std::string>{h}, "list returns the stored chunk ids, not unfinished files");
+
     std::vector<uint8_t> none;
     expect(!store.get(std::string(64, '0'), none), "get of unknown chunk fails");
 

@@ -226,9 +226,30 @@ void Coordinator::note(const std::string& message) {
 
 // ================================================================ metadata
 
+// Two identical copies are kept, so that one damaged file does not lose the list of files. If both are
+// unreadable the program must not start with an empty list: the next save would destroy what is left.
 void Coordinator::load_metadata() {
-  std::ifstream in(fs::path(data_dir_) / "metadata.json");
-  if (!in) return;
+  const std::string main = (fs::path(data_dir_) / "metadata.json").string(), copy = main + ".bak";
+  if (read_metadata(main)) {
+    meta_found_ = true;
+    return;
+  }
+  const bool damaged = fs::exists(main);
+  if (read_metadata(copy)) {
+    std::fprintf(stderr, "warning: metadata.json is %s; using the second copy metadata.json.bak\n",
+                 damaged ? "damaged (kept as metadata.json.damaged)" : "missing");
+    std::error_code ec;
+    if (damaged) fs::rename(main, main + ".damaged", ec);
+    meta_found_ = true;
+    meta_dirty_ = true;  // writes metadata.json again
+  } else if (damaged || fs::exists(copy)) {
+    meta_error_ = "metadata.json and metadata.json.bak in '" + data_dir_ + "' cannot be read";
+  }
+}
+
+bool Coordinator::read_metadata(const std::string& path) {
+  std::ifstream in(path);
+  if (!in) return false;
   try {
     json j = json::parse(in);
     if (j.contains("chunks")) {
@@ -268,15 +289,16 @@ void Coordinator::load_metadata() {
       std::sort(kv.second.replicas.begin(), kv.second.replicas.end());
       for (int r : kv.second.replicas) node_chunks_[r]++;
     }
+    return true;
   } catch (const std::exception& e) {
-    std::fprintf(stderr, "warning: could not read metadata.json (%s); starting empty\n", e.what());
+    std::fprintf(stderr, "warning: could not read %s (%s)\n", path.c_str(), e.what());
     files_.clear();
     chunks_.clear();
-    for (auto& kv : node_chunks_) kv.second = 0;
+    return false;
   }
 }
 
-void Coordinator::save_metadata() {
+bool Coordinator::save_metadata() {
   json files = json::object();
   for (const auto& [name, fm] : files_) {
     files[name] = {{"size", fm.size}, {"version", fm.version}, {"chunks", fm.chunks}};
@@ -286,14 +308,122 @@ void Coordinator::save_metadata() {
     chunks[hash] = {{"size", ci.size}, {"replicas", ci.replicas}};
   }
   json j = {{"format", 2}, {"files", files}, {"chunks", chunks}};
-  auto tmp = fs::path(data_dir_) / "metadata.json.tmp";
-  {
-    std::ofstream out(tmp, std::ios::trunc);
-    out << j.dump(1);
+  const std::string text = j.dump(1);
+  bool ok = true;
+  for (const char* name : {"metadata.json", "metadata.json.bak"}) {
+    const fs::path file = fs::path(data_dir_) / name;
+    fs::path tmp = file;
+    tmp += ".tmp";
+    {
+      std::ofstream out(tmp, std::ios::trunc);
+      out << text;
+      out.flush();
+      ok = ok && out;
+    }
+    std::error_code ec;
+    if (ok) fs::rename(tmp, file, ec);  // a half-written file never replaces a good one
+    ok = ok && !ec;
   }
-  std::error_code ec;
-  fs::rename(tmp, fs::path(data_dir_) / "metadata.json", ec);
-  meta_dirty_ = false;
+  if (!ok && !meta_save_failed_) {
+    log_event("metadata_not_saved", -1, "");
+    note("WARNING: could not write metadata.json (disk full?); trying again");
+  }
+  meta_save_failed_ = !ok;
+  meta_dirty_ = !ok;
+  return ok;
+}
+
+// ================================================================ copies on the nodes' disks
+
+void Coordinator::send_delete(const std::string& hash, int rank) {
+  MsgHeader h = make_header(hash, 0, 0);
+  MPI_Send(&h, static_cast<int>(kHeaderSize), MPI_BYTE, rank, kTagDelete, MPI_COMM_WORLD);
+}
+
+// A copy that turned out to be damaged or missing no longer counts. The repair engine then sees too few
+// copies and makes a new one from a good copy. The last known copy is never forgotten.
+void Coordinator::drop_bad_copy(const std::string& hash, int rank) {
+  auto it = chunks_.find(hash);
+  if (it == chunks_.end() || it->second.replicas.size() < 2) return;
+  std::vector<int>& reps = it->second.replicas;
+  auto pos = std::find(reps.begin(), reps.end(), rank);
+  if (pos == reps.end()) return;
+  reps.erase(pos);
+  if (node_chunks_[rank] > 0) node_chunks_[rank]--;
+  repair_attempts_.erase(hash);
+  meta_dirty_ = true;
+  send_delete(hash, rank);
+  log_event("bad_copy", rank, hash.substr(0, 8));
+  note("the copy of chunk " + hash.substr(0, 8) + " on node " + std::to_string(rank) +
+       " is damaged or missing; it will be made again");
+}
+
+// Forgets the chunks in `hashes` that no file uses any more and deletes their copies. The metadata is
+// written first: if we stop in between, stray files are left (deleted later through the inventory),
+// never a file with missing chunks. Nodes that are down lose their copies when they come back.
+int Coordinator::release_chunks(const std::vector<std::string>& hashes) {
+  std::set<std::string> still_used;
+  for (const auto& kv : files_) still_used.insert(kv.second.chunks.begin(), kv.second.chunks.end());
+
+  std::vector<std::pair<std::string, int>> copies;
+  int freed = 0;
+  for (const std::string& h : hashes) {
+    auto ci = chunks_.find(h);
+    if (ci == chunks_.end() || still_used.count(h)) continue;
+    for (int r : ci->second.replicas) {
+      if (node_chunks_[r] > 0) node_chunks_[r]--;
+      if (r < world_size_) copies.emplace_back(h, r);
+    }
+    chunks_.erase(ci);
+    repair_attempts_.erase(h);
+    for (auto rp = repairs_.begin(); rp != repairs_.end();)  // a late REPLICA_ACK is then ignored
+      rp = rp->second.hash == h ? repairs_.erase(rp) : std::next(rp);
+    ++freed;
+  }
+  if (save_metadata())
+    for (const auto& [h, r] : copies) send_delete(h, r);
+  return freed;
+}
+
+void Coordinator::read_inventory(int rank, const std::vector<uint8_t>& msg) {
+  std::vector<std::string>& ids = inventories_[rank];
+  ids.clear();
+  for (std::size_t at = kHeaderSize; at + kHashLen <= msg.size(); at += kHashLen)
+    ids.emplace_back(reinterpret_cast<const char*>(msg.data()) + at, kHashLen);
+}
+
+void Coordinator::delete_unknown_copies() {
+  for (const auto& [rank, ids] : inventories_) {
+    int n = 0;
+    for (const std::string& h : ids) {
+      auto it = chunks_.find(h);
+      if (it != chunks_.end() &&
+          std::find(it->second.replicas.begin(), it->second.replicas.end(), rank) != it->second.replicas.end())
+        continue;
+      send_delete(h, rank);
+      ++n;
+    }
+    if (n > 0) log_event("strays_deleted", rank, "copies=" + std::to_string(n));
+  }
+  inventories_.clear();
+}
+
+// Every node reports its chunks once at start. If the nodes hold chunks but there is no usable metadata,
+// starting anyway would treat all of them as unknown and delete them.
+bool Coordinator::nodes_ready() {
+  std::size_t held = 0;
+  for (int r = 1; r < world_size_; ++r) {
+    MPI_Status st;
+    read_inventory(r, recv_message(r, kTagInventory, &st));
+    held += inventories_[r].size();
+  }
+  if (meta_error_.empty() && !meta_found_ && held > 0)
+    meta_error_ = "the nodes hold " + std::to_string(held) + " chunk copies but there is no metadata.json in '" +
+                  data_dir_ + "'";
+  if (meta_error_.empty()) return true;
+  std::printf("error: %s; not starting, so that nothing is lost.\n"
+              "       Put a good metadata.json back, or use another --data-dir.\n", meta_error_.c_str());
+  return false;
 }
 
 void Coordinator::add_replica(const std::string& hash, int rank) {
@@ -370,12 +500,13 @@ int Coordinator::unrepaired_chunks() const {
 // One replica per power zone (least-loaded usable node of each zone). If some zones are
 // down, extra nodes are added so the chunk still gets as many copies as possible.
 // Only staying nodes receive new copies (a leaving node would lose them from the count);
-// if no node stays at all, any node that is up is used rather than refusing the upload.
+// if too few nodes stay for the write quorum, every node that is up is used rather than refusing the upload.
 std::vector<int> Coordinator::place_chunk(std::vector<uint64_t>& pending) {
   auto load = [&](int r) { return node_chunks_[r] + pending[static_cast<std::size_t>(r)]; };
-  bool any_staying = false;
-  for (int r = 1; r < world_size_; ++r) any_staying = any_staying || staying(r);
-  auto usable = [&](int r) { return any_staying ? staying(r) : up(r); };
+  std::size_t n_staying = 0;
+  for (int r = 1; r < world_size_; ++r) n_staying += staying(r) ? 1 : 0;
+  const bool enough = n_staying >= write_quorum();
+  auto usable = [&](int r) { return enough ? staying(r) : up(r); };
   std::vector<int> targets;
   for (int z = 0; z < kNumZones; ++z) {
     int best = -1;
@@ -452,6 +583,17 @@ void Coordinator::poll_events() {
     if (msg.size() >= kHeaderSize) handle_replica_ack(msg);
     acked = true;
   }
+
+  for (;;) {  // nodes that came back report the chunks on their disk
+    int flag = 0;
+    MPI_Status st;
+    MPI_Iprobe(MPI_ANY_SOURCE, kTagInventory, MPI_COMM_WORLD, &flag, &st);
+    if (!flag) break;
+    auto msg = recv_message(st.MPI_SOURCE, kTagInventory, &st);
+    read_inventory(st.MPI_SOURCE, msg);
+  }
+  // Not during an upload or a repair: their newest copies are not in the metadata yet.
+  if (busy_ops_ == 0 && repairs_.empty()) delete_unknown_copies();
 
   // Start the next repair right after one finished (the copy rate matters when a cut is near).
   if (acked || t - last_repair_tick_ >= 0.05) {
@@ -573,14 +715,15 @@ void Coordinator::poll_power(double t) {
     }
   }
   if (any_off) {
+    // How well are the chunks protected? Count with the dying zones as leaving (even if the lead
+    // time was 0, or pre-copy is off, and they never were).
+    std::vector<char> saved = leaving_;
+    for (int r = 1; r < world_size_; ++r)
+      if (going_off[static_cast<std::size_t>(r)]) leaving_[static_cast<std::size_t>(r)] = 1;
+    const int unprotected = count_unprotected();
+    leaving_ = saved;
+    last_cut_unprotected_ = unprotected;
     if (precopy_) {
-      // How well did the pre-copy do? Count with the dying zones as leaving (even if the lead
-      // time was 0 and they never were).
-      std::vector<char> saved = leaving_;
-      for (int r = 1; r < world_size_; ++r)
-        if (going_off[static_cast<std::size_t>(r)]) leaving_[static_cast<std::size_t>(r)] = 1;
-      const int unprotected = count_unprotected();
-      leaving_ = saved;
       unprotected_at_cut_ = unprotected;
       if (unprotected > 0) {
         log_event("unprotected_at_cut", -1, "chunks=" + std::to_string(unprotected));
@@ -601,7 +744,8 @@ void Coordinator::power_off_node(int rank, double t) {
   leaving_[i] = 0;
   last_power_off_t_ = t;
   last_activity_ = t;
-  log_event("power_off", rank, std::string("zone=") + zone_name(zone_of(rank)));
+  log_event("power_off", rank, std::string("zone=") + zone_name(zone_of(rank)) +
+                                   " unprotected=" + std::to_string(last_cut_unprotected_));
   if (precopy_) {
     planned_off_[i] = 1;
     tracker_.set_dead(rank);  // known at once: no 3 s wait and no node_dead event
@@ -654,8 +798,7 @@ void Coordinator::trim_tick(double t) {
       for (auto& n : view)
         if (n.rank == victim && n.load > 0) n.load--;
       meta_dirty_ = true;
-      MsgHeader h = make_header(kv.first, 0, 0);
-      MPI_Send(&h, static_cast<int>(kHeaderSize), MPI_BYTE, victim, kTagDelete, MPI_COMM_WORLD);
+      send_delete(kv.first, victim);
       log_event("trim", victim, kv.first.substr(0, 8));
       ++trimmed;
     }
@@ -696,6 +839,8 @@ void Coordinator::handle_replica_ack(const std::vector<uint8_t>& msg) {
                   fmt(now() - r.started, 3));
   } else {
     fail_repair(r, h.status == kNotFound ? "source has no copy" : "target rejected the copy");
+    // The source's copy is missing or damaged: do not copy from it again.
+    if (h.status == kNotFound || h.status == kHashMismatch) drop_bad_copy(r.hash, r.source);
   }
 }
 
@@ -802,7 +947,7 @@ void Coordinator::finish_repairs(double timeout_s) {
 
 void Coordinator::drain_stray_messages() {
   const double end = now() + 0.1;
-  const int tags[] = {kTagHeartbeat, kTagReplicaAck, kTagPutAck, kTagChunkData};
+  const int tags[] = {kTagHeartbeat, kTagReplicaAck, kTagPutAck, kTagChunkData, kTagInventory};
   while (now() < end) {
     for (int tag : tags) {
       int flag = 0;
@@ -846,7 +991,11 @@ bool Coordinator::put_file(const std::string& path, const std::string& name, Put
 
   FileMeta fm;
   fm.size = size;
-  if (auto it = files_.find(name); it != files_.end()) fm.version = it->second.version + 1;
+  std::vector<std::string> old_chunks;  // of the version that this upload replaces
+  if (auto it = files_.find(name); it != files_.end()) {
+    fm.version = it->second.version + 1;
+    old_chunks = it->second.chunks;
+  }
 
   const std::size_t total = static_cast<std::size_t>((size + kChunkSize - 1) / kChunkSize);
   const double t_start = MPI_Wtime();
@@ -902,14 +1051,16 @@ bool Coordinator::put_file(const std::string& path, const std::string& name, Put
     poll_events();  // let the failure detector see what happened while we were busy
 
     // 3. Choose live nodes (one per zone, more if zones are down) and send.
+    const std::size_t need = write_quorum();
     const uint32_t base = next_seq_;
     next_seq_ += static_cast<uint32_t>(n);
     std::vector<uint64_t> pending(static_cast<std::size_t>(world_size_), 0);
     std::vector<std::vector<int>> targets(n);
     for (int i = 0; i < n; ++i) {
       targets[i] = place_chunk(pending);
-      if (targets[i].empty()) {
-        errorf("error: no live storage nodes; upload aborted\n");
+      if (targets[i].size() < need) {
+        errorf("error: only %zu storage node(s) alive, an upload needs %zu; upload aborted\n",
+               targets[i].size(), need);
         return false;
       }
     }
@@ -955,7 +1106,6 @@ bool Coordinator::put_file(const std::string& path, const std::string& name, Put
     // 5. Write quorum: a chunk is committed when W of its replicas confirmed.
     for (int i = 0; i < n; ++i) {
       std::sort(acked[i].begin(), acked[i].end());
-      const std::size_t need = std::min<std::size_t>(kWriteQuorum, targets[i].size());
       if (acked[i].size() < need) {
         errorf("error: chunk %zu got %zu acks, needs %zu; upload aborted\n", first + i,
                     acked[i].size(), need);
@@ -974,7 +1124,8 @@ bool Coordinator::put_file(const std::string& path, const std::string& name, Put
   const double elapsed = MPI_Wtime() - t_start;
   const std::size_t nchunks = fm.chunks.size();
   files_[name] = std::move(fm);
-  save_metadata();
+  release_chunks(old_chunks);  // also writes the metadata
+  log_event("file_stored", -1, "name=" + name + " chunks=" + std::to_string(nchunks));
   std::printf("stored '%s': %.2f MB, %zu chunks, version %d, %.2f s (%.1f MB/s), hashing %.3f s "
               "on %d OpenMP threads",
               name.c_str(), mb(double(size)), nchunks, files_[name].version, elapsed,
@@ -989,7 +1140,8 @@ bool Coordinator::put_file(const std::string& path, const std::string& name, Put
 
 // Asks one node for one chunk (used for fallbacks). Returns true only for a verified copy.
 bool Coordinator::fetch_chunk(int rank, const std::string& hash, uint32_t size,
-                              std::vector<uint8_t>& out) {
+                              std::vector<uint8_t>& out, bool& bad) {
+  bad = false;
   const uint32_t seq = next_seq_++;
   MsgHeader req = make_header(hash, 0, seq);
   MPI_Send(&req, static_cast<int>(kHeaderSize), MPI_BYTE, rank, kTagGetChunk, MPI_COMM_WORLD);
@@ -1004,9 +1156,9 @@ bool Coordinator::fetch_chunk(int rank, const std::string& hash, uint32_t size,
     MsgHeader h;
     std::memcpy(&h, msg.data(), kHeaderSize);
     if (h.seq != seq || st.MPI_SOURCE != rank) continue;  // stale answer of an older request
-    if (h.status != kOk) return false;
     out.assign(msg.begin() + kHeaderSize, msg.end());
-    return out.size() == size && sha256_hex(out.data(), out.size()) == hash;
+    bad = h.status != kOk || out.size() != size || sha256_hex(out.data(), out.size()) != hash;
+    return !bad;
   }
 }
 
@@ -1027,6 +1179,8 @@ bool Coordinator::get_file(const std::string& name, const std::string& out_path,
 
   const double t_start = MPI_Wtime();
   const std::size_t total = fm.chunks.size();
+  // Each download starts where the previous one stopped, so two downloads in a row look at all 3 copies.
+  const std::size_t round = reads_done_++ * kReadQuorum;
 
   struct Reply {
     int src = 0;
@@ -1052,7 +1206,7 @@ bool Coordinator::get_file(const std::string& name, const std::string& out_path,
         if (staying(r)) stay.push_back(r);
         else if (up(r)) leave.push_back(r);
       }
-      if (!stay.empty()) std::rotate(stay.begin(), stay.begin() + static_cast<std::ptrdiff_t>((first + i) % stay.size()), stay.end());
+      if (!stay.empty()) std::rotate(stay.begin(), stay.begin() + static_cast<std::ptrdiff_t>((first + i + round) % stay.size()), stay.end());
       live[i] = stay;
       live[i].insert(live[i].end(), leave.begin(), leave.end());
       if (live[i].empty()) {
@@ -1124,17 +1278,22 @@ bool Coordinator::get_file(const std::string& name, const std::string& out_path,
       }
     }
     std::vector<std::vector<uint8_t>> fallback_data(n);
+    std::vector<std::pair<int, int>> bad_copies;  // (position in the batch, rank)
+    for (const Reply& rp : replies)
+      if (!rp.valid) bad_copies.emplace_back(static_cast<int>(rp.idx), rp.src);
     for (int i = 0; i < n; ++i) {
       if (chosen[i]) continue;
       bool ok = false;
       for (int r : live[i]) {
         if (std::find(asked[i].begin(), asked[i].end(), r) != asked[i].end()) continue;
-        if (fetch_chunk(r, fm.chunks[first + i], infos[i]->size, fallback_data[i])) {
+        bool bad = false;
+        if (fetch_chunk(r, fm.chunks[first + i], infos[i]->size, fallback_data[i], bad)) {
           ok = true;
           ++stats.fallbacks;
           break;
         }
         ++stats.bad_replicas;
+        if (bad) bad_copies.emplace_back(i, r);
       }
       if (!ok) {
         errorf("error: chunk %zu of '%s' is unrecoverable (no valid live replica)\n",
@@ -1142,6 +1301,9 @@ bool Coordinator::get_file(const std::string& name, const std::string& out_path,
         return false;
       }
     }
+
+    // A good copy of every chunk was found: have the damaged ones made again.
+    for (const auto& [i, r] : bad_copies) drop_bad_copy(fm.chunks[first + i], r);
 
     // 5. Write the chunks to the output file in order.
     for (int i = 0; i < n; ++i) {
@@ -1253,13 +1415,10 @@ void Coordinator::print_health() {
 
 // ================================================================ file delete (Phase 4)
 
-// Removes a file. Chunks that no other file uses are forgotten and their holders that are up get a
-// DELETE. The metadata changes first (as in trimming, D-023): a node that is down or a DELETE that
-// is lost only leaves a harmless stray file, never a missing copy.
 // Phase 5b: an upload that fails (write quorum lost, node died) must not leave chunk files behind that the
 // metadata never heard of. Messages to one node arrive in order, so a DELETE is handled after the PUT it undoes.
-// A copy the metadata does know (the same chunk in another file) is kept. Nodes that are down keep a harmless
-// stray file, as with delete (D-030).
+// A copy the metadata does know (the same chunk in another file) is kept. Nodes that are down are cleaned when
+// they come back (see delete_unknown_copies).
 void Coordinator::discard_strays(const std::vector<std::pair<std::string, int>>& strays) {
   std::set<std::pair<std::string, int>> seen;
   int sent = 0;
@@ -1269,13 +1428,13 @@ void Coordinator::discard_strays(const std::vector<std::pair<std::string, int>>&
     if (ci != chunks_.end() &&
         std::find(ci->second.replicas.begin(), ci->second.replicas.end(), rank) != ci->second.replicas.end())
       continue;
-    MsgHeader hd = make_header(hash, 0, 0);
-    MPI_Send(&hd, static_cast<int>(kHeaderSize), MPI_BYTE, rank, kTagDelete, MPI_COMM_WORLD);
+    send_delete(hash, rank);
     ++sent;
   }
   log_event("upload_discarded", -1, "copies_removed=" + std::to_string(sent));
 }
 
+// Removes a file and the chunks that no other file uses.
 bool Coordinator::delete_file(const std::string& name, int& chunks_freed) {
   chunks_freed = 0;
   auto it = files_.find(name);
@@ -1285,30 +1444,7 @@ bool Coordinator::delete_file(const std::string& name, int& chunks_freed) {
   }
   const std::vector<std::string> hashes = it->second.chunks;
   files_.erase(it);
-
-  std::set<std::string> still_used;
-  for (const auto& kv : files_)
-    for (const auto& h : kv.second.chunks) still_used.insert(h);
-
-  std::set<std::string> done;
-  for (const std::string& h : hashes) {
-    if (still_used.count(h) || !done.insert(h).second) continue;
-    auto ci = chunks_.find(h);
-    if (ci == chunks_.end()) continue;
-    for (int r : ci->second.replicas) {
-      if (node_chunks_[r] > 0) node_chunks_[r]--;
-      if (up(r)) {
-        MsgHeader hd = make_header(h, 0, 0);
-        MPI_Send(&hd, static_cast<int>(kHeaderSize), MPI_BYTE, r, kTagDelete, MPI_COMM_WORLD);
-      }
-    }
-    chunks_.erase(ci);
-    repair_attempts_.erase(h);
-    for (auto rp = repairs_.begin(); rp != repairs_.end();)  // a late REPLICA_ACK is then ignored
-      rp = rp->second.hash == h ? repairs_.erase(rp) : std::next(rp);
-    ++chunks_freed;
-  }
-  save_metadata();
+  chunks_freed = release_chunks(hashes);
   log_event("file_deleted", -1, "name=" + name + " chunks_freed=" + std::to_string(chunks_freed));
   std::printf("deleted '%s': %d chunk(s) freed\n", name.c_str(), chunks_freed);
   return true;
@@ -1429,16 +1565,29 @@ json Coordinator::health_json() const {
           {"below_target", unrepaired_chunks()},
           {"protection", prot},
           {"precopied", {{"copies", precopy_copies_}, {"mb", mb(double(precopy_bytes_))}}},
+          {"last_cut_unprotected", last_cut_unprotected_},
           {"trimmed", trimmed_total_},
           {"chunk_seconds",
            {{"below_full", under_full_seconds_}, {"at_risk", at_risk_seconds_}, {"unavailable", unavail_seconds_}}},
           {"last_recovery", last_recovery_seconds_ >= 0 ? json(last_recovery_seconds_) : json(nullptr)}};
 }
 
+// Chunk ids are shortened to 8 characters, as in the events.
 json Coordinator::files_json() const {
   json a = json::array();
-  for (const auto& [name, fm] : files_)
-    a.push_back({{"name", name}, {"size", fm.size}, {"chunks", fm.chunks.size()}, {"version", fm.version}});
+  for (const auto& [name, fm] : files_) {
+    json ids = json::array();
+    for (const std::string& h : fm.chunks) ids.push_back(h.substr(0, 8));
+    a.push_back({{"name", name}, {"size", fm.size}, {"chunks", fm.chunks.size()}, {"version", fm.version},
+                 {"chunk_ids", ids}});
+  }
+  return a;
+}
+
+json Coordinator::chunk_map_json() const {
+  json a = json::array();
+  for (const auto& [hash, ci] : chunks_)
+    a.push_back({{"id", hash.substr(0, 8)}, {"size", ci.size}, {"nodes", ci.replicas}});
   return a;
 }
 
@@ -1492,7 +1641,7 @@ json Coordinator::handle_request(const json& req) {
     };
 
     if (op == "snapshot") return ok_reply(id, snapshot_json());
-    if (op == "files") return ok_reply(id, {{"files", files_json()}});
+    if (op == "files") return ok_reply(id, {{"files", files_json()}, {"chunk_map", chunk_map_json()}});
     if (op == "events")
       return ok_reply(id, {{"events", events_json(req.value("since", uint64_t(0)))}});
 
@@ -1517,6 +1666,7 @@ json Coordinator::handle_request(const json& req) {
       if (!get_file(name, out, st))
         return err_reply(id, last_error_.empty() ? "download failed" : last_error_,
                          files_.count(name) ? "bad_request" : "not_found");
+      log_event("file_downloaded", -1, "name=" + name);
       return ok_reply(id, {{"size", files_[name].size}, {"seconds", st.seconds},
                            {"bad_replicas", st.bad_replicas}, {"timeouts", st.timeouts},
                            {"degraded", st.degraded}});
@@ -1653,7 +1803,7 @@ int Coordinator::selftest(int megabytes) {
   // (only meaningful when the chunk has another copy to fall back on).
   if (!fm.chunks.empty() && chunks_[fm.chunks.front()].replicas.size() >= 2) {
     const std::string& h0 = fm.chunks.front();
-    // The first read request of chunk 0 goes to replicas[0], so damage that copy.
+    // The second download reads replicas[2] and replicas[0] of chunk 0, so damage the latter.
     int victim = chunks_[h0].replicas[0];
     fs::path file = fs::path(data_dir_) / ("node_" + std::to_string(victim)) / (h0 + ".chunk");
     {
@@ -2472,6 +2622,11 @@ void Coordinator::shutdown_nodes() {
 }
 
 int Coordinator::run(const std::vector<std::string>& command, const std::string& script_path) {
+  if (!nodes_ready()) {
+    shutdown_nodes();
+    drain_stray_messages();
+    return 2;
+  }
   auto iq = std::make_shared<InputQueue>();
   bool interactive = false, echo = false;
   if (replicas_ != kReplicationFactor) {

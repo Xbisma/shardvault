@@ -57,6 +57,14 @@ class ChunkStore {
 
   bool has(const std::string& hash) const { return std::filesystem::exists(path_for(hash)); }
 
+  // Ids of all stored chunks (unfinished .tmp files are not chunks).
+  std::vector<std::string> list() const {
+    std::vector<std::string> ids;
+    for (const auto& e : std::filesystem::directory_iterator(root_))
+      if (e.path().extension() == ".chunk") ids.push_back(e.path().stem().string());
+    return ids;
+  }
+
   const std::filesystem::path& root() const { return root_; }
 
  private:
