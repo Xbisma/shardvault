@@ -427,9 +427,13 @@ para(
     "MPI processes cannot be called directly from Python, so the coordinator runs a small TCP server on 127.0.0.1 that speaks newline-delimited JSON. Its threads only handle sockets and a queue and make "
     "no MPI calls; the coordinator's main thread runs every request. Quick operations (snapshot, crash, restore, cuts) are answered inside `poll_events`, so the dashboard stays live during a 256 MB upload; heavy "
     "ones (put, get, delete, shutdown) run one at a time. FastAPI keeps one connection to the bridge and moves files by local path rather than through the socket. The React dashboard polls a snapshot once per second "
-    "and shows the zones and nodes, the schedule with countdowns, the files with upload progress, the health metrics, a chart of copies over time and an event feed. The bridge is bound to the loopback address and has no "
-    "authentication; it is a local demonstration tool."
+    "and draws the system as a city: each node is a house, each lit window is a chunk stored on that node, and each planned cut is a dark block that comes down over its zone as time passes. Below the street are the files with upload progress, the number of copies that will stay on with a two-minute chart, the planned cuts, an event log and the totals. The bridge is bound to the loopback address and has no "
+    "authentication; it is a local demonstration tool. Figures 4 to 7 show the dashboard during a planned cut of zone B."
 )
+figure("dashboard_copying.png", 14.0, "Dashboard before a cut. Zone B goes dark in 13 s, so its chunks are being copied to nodes in zones A and C (the flying labels). The dashed line is the lead time, here 15 s.")
+figure("dashboard_dark.png", 14.0, "Dashboard during the cut. Nodes 3 and 4 have no power, and every chunk still has three copies on the other four nodes.")
+figure("dashboard_files.png", 13.0, "Files and copies during the cut. Each lit box is one stored copy; the outlined boxes in zone B are copies without power.")
+figure("dashboard_cuts.png", 14.0, "Planned cuts, event log and totals during the cut. No chunk was unprotected when the cut began.")
 
 # ------------------------------------------------------------------ 4 implementation
 h1("4. Implementation")
@@ -581,8 +585,8 @@ bullets([
 h1("6. Limitations and future work")
 bullets([
     "**Single coordinator.** If rank 0 fails, the system stops; there is no election or standby. A Raft-style replicated coordinator would remove this single point of failure.",
-    "**Metadata in one JSON file** on the coordinator's disk, rewritten on change; it will not scale to millions of chunks.",
-    "**No garbage collection** of stray chunk files on nodes that were down during a delete, or of old chunks of an overwritten file.",
+    "**Metadata in a JSON file** on the coordinator's disk, rewritten on change; it will not scale to millions of chunks.",
+    "**No background check of stored copies.** Damage is found when a chunk is read or copied; a file that nobody reads is not checked.",
     "**The schedule is entered by hand.** Downloading the real load-shedding timetable of a utility is not implemented.",
     "**The bridge has no authentication** and listens only on the loopback address; the API and the coordinator must share a disk.",
     "**Single machine.** Running the nodes on several computers would need a network-aware test of failure detection and a different timeout policy.",

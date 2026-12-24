@@ -333,7 +333,7 @@ card(s, 8.3, 5.3, 4.6, 1.7, "one laptop", "E3: upload grows with nodes (1 copy),
 s = slide_with_title(
     "What the experiments found, and the limits",
     "The first runs exposed three problems in our own system: all nodes declared dead at once (stall guard), aborted uploads leaving stray chunk files (cleanup), and unexplained long pauses of the machine in one E1 run (runner repeats disturbed runs; cause not found). "
-    "Then the limits: one laptop, simulated faults, single coordinator, no garbage collection, no authentication, schedule typed by hand.",
+    "Then the limits: one laptop, simulated faults, single coordinator, no background check of stored copies, no authentication, schedule typed by hand.",
 )
 textbox(s, 0.6, 1.5, 6.1, 0.5, "Found by experiments", size=24, color=BLUE, bold=True)
 textbox(s, 0.6, 2.1, 6.0, 4.6, [
@@ -345,7 +345,7 @@ textbox(s, 6.9, 1.5, 6.0, 0.5, "Limits", size=24, color=BLUE, bold=True)
 textbox(s, 6.9, 2.1, 6.0, 4.6, [
     "One laptop, **simulated** crashes and cuts",
     "**Single coordinator** (no election)",
-    "Metadata in one JSON file; no garbage collection",
+    "Metadata in JSON files; no background check of copies",
     "Schedule typed by hand; no bridge authentication",
 ], size=24, bullet=True, space=20)
 

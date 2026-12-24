@@ -40,10 +40,10 @@ Add new entries at the bottom and never delete old ones; if a decision changes, 
 ### D-008: Content-addressed chunks (2026-12-20)
 **Decision:** A chunk's id is the SHA-256 of its bytes, and it is stored as `<sha256>.chunk`. The file metadata lists the chunk ids in order.
 **Why:** The hash that proves integrity is also the name, so a copy whose bytes do not match its id is detectably bad. A hash-verified copy is by construction the right content, so the "R + W > N" quorum cannot return stale data for a chunk. Overwriting a file creates new chunk ids and a new metadata version, so an old chunk is never silently changed. Identical chunks are stored once per node.
-**Trade-off:** Old chunks of an overwritten file stay on disk (no garbage collection or delete yet).
+**Trade-off:** Old chunks of an overwritten file stay on disk (no garbage collection or delete yet). *Changed by D-041.*
 
 ### D-009: Write quorum W=2 of the copies sent, drain all acks (2026-12-20)
-**Decision:** A chunk is committed when at least `min(2, copies sent)` nodes acknowledge. In Phase 1 the coordinator still waits for every ack of a batch, so no reply is left in the MPI queue.
+**Decision:** A chunk is committed when at least `min(2, copies sent)` nodes acknowledge (*changed by D-041: always 2*). In Phase 1 the coordinator still waits for every ack of a batch, so no reply is left in the MPI queue.
 **Why:** It keeps the protocol simple and correct while all nodes are alive. Phase 2 adds timeouts so a dead node does not block an upload.
 **Note:** With fewer than 3 zones populated (fewer than 5 storage nodes) a chunk gets fewer than 3 copies. That is only used for the scaling experiment (E3).
 
@@ -136,7 +136,7 @@ Add new entries at the bottom and never delete old ones; if a decision changes, 
 ### D-030: File delete uses reference counting across files (2026-12-20)
 **Decision:** `rm` removes the file from the metadata first. Each of its chunks that no other file lists is forgotten, repairs for it are dropped, and every holder that is up gets a `DELETE` (the Phase 3 message). Chunks shared with another file stay.
 **Why:** Chunks are content-addressed (D-008), so two files can share a chunk. The metadata is changed first as in trimming (D-023): a node that is down, or a lost `DELETE`, leaves a harmless stray file, never a missing copy. A late `REPLICA_ACK` for a deleted chunk finds no repair and is ignored.
-**Not done:** garbage collection of stray files on nodes that were down, and of old versions of an overwritten file (D-008).
+**Not done:** garbage collection of stray files on nodes that were down, and of old versions of an overwritten file (D-008). *Done in D-041.*
 
 ### D-031: The dashboard polls `/snapshot` every second (2026-12-20)
 **Why:** Heartbeats are one second apart, so nothing is lost, and a poll is simple, robust and easy to test (no reconnect logic). One request returns nodes, zones, cuts and health; events are fetched incrementally with `since`. The chart history is kept in the browser. FastAPI fails fast for one second after a refused connection, because Windows takes about 2 s to refuse one.
@@ -180,3 +180,28 @@ Add new entries at the bottom and never delete old ones; if a decision changes, 
 **Decision:** A run whose `max_poll_gap_s` exceeds 5 s (the normal value is below 0.4 s) is *disturbed*: `experiments.ps1` writes it to `<exp>\disturbed.csv`, repeats it (up to 3 attempts), and `summary.md` lists every disturbed run. The same rule applies to every mode and experiment. A run that fails with a normal gap is a real failure: no retry, a failed check, no CSV row.
 **Why:** The first full run on a clean tree (commit 0bd420e, AC power) had two E1 runs (pre-copy OFF, runs 1 and 5) in which the coordinator paused for 283 s and 126 s in the middle of the cut (the power came back 241 s and 117 s "late"; no node was declared dead, the stall guard held). Watching 18 more runs of the same scenario with `gdb` ready to take stacks showed one 11 s pause and no long one, so the cause was not found. The pauses are rare (3 in about 28 E1 runs), of very different length and in different places, which points to the environment (the OS pausing a process: antivirus, power management, scheduling) and not to one code path. Averaging such a run in would put minutes of pause into a measurement of seconds; hiding it would be dishonest, so it is excluded by a fixed rule and disclosed.
 **Not proven:** the exact trigger. If the pauses were a defect of ours (for example a blocking MPI call) they would appear in the ON runs and in E3/E4/E5 as well; so far they did not (E2 to E5 and E1 ON had none in the full run).
+
+### D-041: Data-safety fixes after the final review (2026-12-24)
+Six defects were found by reviewing and running the finished system. `scripts\safetytest.ps1` was written first: 13 of its 17 checks failed on the old code, all pass now.
+
+| Defect | Decision |
+|---|---|
+| A damaged `metadata.json` meant "start empty", and the next save overwrote it | Two identical files are kept (`metadata.json`, `metadata.json.bak`). If one is damaged the other is used. If neither can be read, or there is no metadata but the nodes hold chunks, the program **refuses to start** |
+| Overwriting a file left the old version's chunks on disk forever | `release_chunks()` (shared with `rm`) frees the chunks that no file uses any more |
+| A damaged copy was skipped but still counted as good | A copy that fails its SHA-256 check is dropped from the metadata, and the normal repair makes a new one. A repair never reads from the same bad copy twice |
+| A folder written by 6 nodes and opened by fewer read past the end of an array | Ranks that do not exist have no power |
+| With one node alive an upload succeeded with one copy | The write quorum depends on how the cluster is set up, not on how many nodes happen to be alive |
+| Deleting while a node was down left its chunk files behind | Every node reports the chunks on its disk (`INVENTORY`) at start and when it comes back; the coordinator deletes the ones it does not know |
+
+**Why the inventory:** the coordinator cannot know which `DELETE` a crashed node missed. Comparing the disk with the metadata covers every case (delete, overwrite, trimming, failed upload). It is only compared when no upload or repair is running, because their newest copies are not in the metadata yet.
+**Limits:** damage is found when a copy is read. Two downloads in a row look at all three copies of a chunk; there is no background scan of files that nobody reads.
+**Experiments:** E1 to E5 were measured before these fixes (commit 5755b19) and have not been repeated.
+
+### D-042: The dashboard is drawn as a city, from real chunk places (2026-12-24)
+The dashboard was rebuilt after the "ShardVault dashboard redesign" canvas: the planned cuts are dark blocks in the sky over each zone, every node is a house, every lit window is a stored chunk, and the files, copies, plan, log and totals are rooms below the street.
+- **Real data only.** The canvas simulates a cluster; the dashboard shows the coordinator's data. `files` therefore also returns `chunk_ids` and `chunk_map` (which nodes hold each chunk). FastAPI passes both through unchanged. They are asked for only when the snapshot shows a new event, not every second.
+- **Copies are replayed slowly.** A real copy takes a few hundredths of a second, too fast to see. Each finished copy (`repair_done`) is shown as a parcel for 1.6 s, at most three at a time and at most 12 per burst. The log, the counts and the totals are never delayed.
+- **Countdowns** run in the browser between two snapshots (10 times per second).
+- **"Restart simulation"** restarts crashed nodes, restores power, removes all cuts, and sets copying ahead to on with 30 s. It does not delete files.
+- `src/world.ts` holds the counting and the wording without React and is tested with `npm test` (Node's own test runner, no new package).
+- The font (Anek Latin) comes from Google Fonts; without internet the page uses Segoe UI.

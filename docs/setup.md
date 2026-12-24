@@ -105,6 +105,7 @@ cd dashboard\frontend
 npm install
 npm run build      # TypeScript check + production build
 npm run lint
+npm test           # counting and wording, without a browser
 npm run dev        # http://localhost:5173 (the dashboard; needs the cluster and the backend, see below)
 ```
 
