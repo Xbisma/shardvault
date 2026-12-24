@@ -297,11 +297,11 @@ The browser opens **http://localhost:5173** after about 4 seconds. If the page s
 
 **Try this in the dashboard** (about 5 minutes):
 
-1. **Upload:** in **Files**, upload any file (a 50 MB or bigger file shows it best). All nodes are ALIVE and **Health** shows every chunk with 3+ copies.
-2. **Crash a node:** click **Crash** on node 3. After about 3 seconds it turns **DEAD** and the system copies its chunks elsewhere. Click **Restore** to bring it back.
-3. **Power cut with pre-copy ON:** set **Lead time** to `10`. In **Load-shedding schedule**, add zone **B**, in **15** s, duration **20** s; then the same for zone **C**. After about 5 s the nodes of B and C turn **LEAVING** (amber), Health says _copying_, then _PROTECTED_. At the cut they turn **OFF**. Nothing turns DEAD. Download your file during the cut: it works.
-4. **Power cut with pre-copy OFF:** switch **Pre-emptive replication** off and add the same two cuts. Now the nodes just go silent and turn **DEAD** 2 to 3 s after the cut, and _at-risk chunk-seconds_ grows. This is what ShardVault avoids when the feature is on.
-5. **Delete** the file.
+1. **Upload:** in **Files**, drop any file on _Upload a file_. Every lit window in the city is one stored chunk; **Copies that will stay on** shows every chunk with 3+ copies. _Show in the city_ points out the chunks of one file.
+2. **Crash a node:** click **Crash** under node 3. Its house goes dark. After about 3 seconds the system counts it as lost and copies its chunks elsewhere (the flying parcels). Click **Restart** to bring it back.
+3. **Power cut with pre-copy ON:** drag the yellow handle left of the sky to **10 s**. In **Planned power cuts**, plan zone **B**, starts in **15** s, lasts **20** s; then the same for zone **C** (or click in the sky above a zone). After about 5 s the parcels fly, then the headline says _Its files are already safe elsewhere_. At the cut both zones go dark. No node counts as lost. Download your file during the cut: it works.
+4. **Power cut with pre-copy OFF:** switch **Copy ahead of cuts** off and plan the same two cuts. Now the nodes just go silent and count as lost 2 to 3 s after the cut, and _Time on a single copy_ grows. This is what ShardVault avoids when the feature is on.
+5. **Delete** the file (_Delete_, then _Delete for good_). **Restart simulation** brings all nodes and zones back and clears the plan; it keeps your files.
 
 The full presenter version, with timings, is in [docs/demo-script.md](demo-script.md).
 
@@ -398,7 +398,7 @@ All commands **in the project folder**. You do not need to type any input: each 
 .\scripts\test.ps1
 ```
 
-Takes **about 4 minutes**. It runs, in order:
+Takes **about 5 minutes**. It runs, in order:
 
 | Step               | What it checks                                                                                       | You should see                            |
 | ------------------ | ---------------------------------------------------------------------------------------------------- | ----------------------------------------- |
@@ -407,6 +407,7 @@ Takes **about 4 minutes**. It runs, in order:
 | MPI selftest       | upload, 3 copies in 3 zones, download, damaged copy detected                                         | `SELFTEST PASSED`                         |
 | Experiment tools   | parallel hashing equals normal hashing; a small benchmark                                            | `BENCH PASSED`                            |
 | MPI faulttest      | 6 failure scenarios (crashes, zone loss, crash during upload, machine freeze, failed upload cleanup) | `FAULTTEST PASSED`                        |
+| Data safety        | damaged metadata and copies, overwrites, fewer nodes, write quorum, leftover files                   | `SAFETYTEST PASSED`                       |
 | Bridge end-to-end  | real cluster driven through the backend                                                              | `7 passed`, `coordinator stopped cleanly` |
 | MPI cuttest        | a power cut with pre-copy off and on, compared                                                       | `CUTTEST PASSED`                          |
 | Backend tests      | every API endpoint (with a fake coordinator)                                                         | `20 passed`                               |
@@ -414,7 +415,7 @@ Takes **about 4 minutes**. It runs, in order:
 
 The very last line must be green: **`ALL CHECKS PASSED`**. If it says `N CHECK GROUP(S) FAILED`, scroll up to the first red line.
 
-Faster version (skips the three long ones: faulttest, bridge test and cuttest):
+Faster version (skips the four long ones: faulttest, safety test, bridge test and cuttest):
 
 ```powershell
 .\scripts\test.ps1 -Quick
@@ -442,6 +443,7 @@ cd ..\..
 cd dashboard\frontend
 npm run build
 npm run lint
+npm test
 cd ..\..
 ```
 

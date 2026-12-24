@@ -33,6 +33,7 @@ struct MsgHeader {
 | `SHUTDOWN` | 9 | C → N | empty | 1 ✅ |
 | `CONTROL` | 10 | C → N | header only; `status` = 1 crash, 2 restore | 2 ✅ |
 | `REPLICA_ACK` | 11 | N → C | header only; `status` 0 = copy stored on the target, else failed | 2 ✅ |
+| `INVENTORY` | 12 | N → C | header + ids (64 characters each) of all chunks on the node's disk; sent once at start and at every restore | D-041 ✅ |
 | power cut / power back | | C → N | the same `CONTROL` crash / restore: a power cut is a crash that was scheduled, so nodes have no new behaviour | 3 ✅ |
 
 Rules:
@@ -64,7 +65,8 @@ Rules:
    `PUT_CHUNK` to each.
 3. It receives `PUT_ACK`s. If nothing arrives for `kRequestTimeoutMs` (2 s) the missing copies are
    counted as failed.
-4. A chunk is **committed** when at least `min(W=2, copies sent)` acks have `status = 0`; the nodes
+4. A chunk is **committed** when at least W = 2 acks have `status = 0` (W = 1 only with `--replicas 1` or a
+   cluster of one storage node; nodes that are down do not lower it); the nodes
    that acknowledged become the chunk's replica list. If any chunk cannot reach its quorum the
    upload is aborted and nothing is added to the metadata.
 
@@ -133,7 +135,7 @@ and the next heartbeat makes them ALIVE.
 node LEAVING and no put/get running, every chunk with more than `desired = min(3, staying nodes)` staying copies
 loses the surplus: a node in a zone that holds more than one copy first, the most loaded first, never below
 `desired`, never the last copy of a zone while another choice exists. The node is removed from the metadata first,
-then it gets a `DELETE`. A lost `DELETE` only leaves a harmless stray file.
+then it gets a `DELETE`. A lost `DELETE` leaves a stray file until the node sends its next `INVENTORY`.
 
 `<data-dir>/schedule.json`: `{"next_id": 3, "cuts": [{"id": 1, "zone": 1, "start": 1797720021.5, "duration": 20.0}]}`
 (zone 0 = A, start in seconds since 1970). It is written after every `cut` / `uncut` / `power` and read at start-up,
@@ -156,8 +158,8 @@ file entry) are still read and converted.
 `time_s,event,node,detail`, appended by the coordinator (time is seconds since it started). Events:
 `coordinator_start`, `crash_cmd`, `restore_cmd`, `node_dead`, `node_alive`, `repair_start`, `repair_done`
 (with `seconds=`), `repair_failed`, `repair_cancelled`, `recovered` (with `seconds=` since the failure),
-`coordinator_stop`. Phase 5b adds `coordinator_stall` (`gap=`, `heartbeats_waiting=`: the coordinator did not look for messages for longer than 1.5 s, so the nodes got a fresh heartbeat timeout, and this many heartbeats were already queued when it woke up; D-037) and `upload_discarded` (`copies_removed=`: a failed upload deleted its stray copies; D-038); `node_dead` now carries `silent=` (age of the last heartbeat) and `poll_gap=`. Phase 4 adds `file_deleted` (`name=`, `chunks_freed=`) and `bridge_start` (`port=`). Phase 3 adds: `cut_scheduled`, `cut_removed`, `precopy_on`, `precopy_off`, `node_leaving`
-(`lead=`), `power_off`, `power_on` (`zone=`), `protected` (`seconds=` since the lead window started),
+`coordinator_stop`. Phase 5b adds `coordinator_stall` (`gap=`, `heartbeats_waiting=`: the coordinator did not look for messages for longer than 1.5 s, so the nodes got a fresh heartbeat timeout, and this many heartbeats were already queued when it woke up; D-037) and `upload_discarded` (`copies_removed=`: a failed upload deleted its stray copies; D-038); `node_dead` now carries `silent=` (age of the last heartbeat) and `poll_gap=`. Phase 4 adds `file_deleted` (`name=`, `chunks_freed=`) and `bridge_start` (`port=`). The dashboard redesign adds `file_stored` (`name=`, `chunks=`) and `file_downloaded` (`name=`; downloads through the bridge only). Phase 3 adds: `cut_scheduled`, `cut_removed`, `precopy_on`, `precopy_off`, `node_leaving`
+(`lead=`), `power_off` (`zone=`, `unprotected=`: chunks with fewer than 3 copies outside the dark zones at that moment; also counted when pre-copy is off), `power_on` (`zone=`), `protected` (`seconds=` since the lead window started),
 `unprotected_at_cut` (`chunks=`), `trim` (node = the node that lost the copy, detail = chunk id), `trim_done`
 (`copies=`). The dashboard (Phase 4) and the experiments (Phase 5) read this file.
 
@@ -208,8 +210,8 @@ they **never call MPI**. The coordinator's main thread takes requests from the q
 
 | op | arguments | reply (besides `id`, `ok`) |
 |---|---|---|
-| `snapshot` | | `time`, `wall`, `precopy`, `lead`, `nodes[]` (`rank`, `zone`, `state` alive/leaving/off/dead, `heartbeat_age`, `chunks`, `mb`, `crashed`, `power_off`), `zones[]` (`zone`, `powered`, `lead_window`, `cut` {`id`, `starts_in`, `ends_in`} or null), `cuts[]` (`id`, `zone`, `start`, `duration`, `status` scheduled/lead/off/done, `lead_starts_in`, `starts_in`, `ends_in`), `health` (`nodes_up`, `nodes_staying`, `desired_copies`, `histogram` {full,two,one,zero}, `repairs`, `below_target`, `protection` {state,seconds,unprotected}, `precopied`, `trimmed`, `chunk_seconds`, `last_recovery`), `counts`, `last_event_id` |
-| `files` | | `files[]` (`name`, `size`, `chunks`, `version`) |
+| `snapshot` | | `time`, `wall`, `precopy`, `lead`, `nodes[]` (`rank`, `zone`, `state` alive/leaving/off/dead, `heartbeat_age`, `chunks`, `mb`, `crashed`, `power_off`), `zones[]` (`zone`, `powered`, `lead_window`, `cut` {`id`, `starts_in`, `ends_in`} or null), `cuts[]` (`id`, `zone`, `start`, `duration`, `status` scheduled/lead/off/done, `lead_starts_in`, `starts_in`, `ends_in`), `health` (`nodes_up`, `nodes_staying`, `desired_copies`, `histogram` {full,two,one,zero}, `repairs`, `below_target`, `protection` {state,seconds,unprotected}, `precopied`, `last_cut_unprotected`, `trimmed`, `chunk_seconds`, `last_recovery`), `counts`, `last_event_id` |
+| `files` | | `files[]` (`name`, `size`, `chunks` = how many, `version`, `chunk_ids[]` in file order), `chunk_map[]` (`id`, `size`, `nodes[]` = ranks that hold a copy, also when they are down). Ids are the first 8 characters of the hash, as in the events |
 | `events` | `since` (event id, default 0) | `events[]` (`id`, `time`, `event`, `node`, `detail`): the last 500 events, same names as `events.csv` |
 | `put` | `path`, `name` (default: file name) | `name`, `size`, `chunks`, `version`, `seconds`, `mb_per_s` |
 | `get` | `name`, `out` (path to write) | `size`, `seconds`, `bad_replicas`, `timeouts`, `degraded`; `not_found` if the file is unknown |
@@ -238,7 +240,7 @@ coordinator unreachable → **503**, no answer in time → **504**, `not_found` 
 | GET | `/snapshot` | everything the dashboard draws, in one call (polled every 1 s) |
 | GET | `/nodes` · `/metrics` | node and zone states · health numbers |
 | GET | `/events?since=n` | events newer than id `n` |
-| GET | `/files` | stored files |
+| GET | `/files` | stored files, and which nodes hold each chunk |
 | POST | `/files` | upload (multipart field `file`, streamed to disk 1 MB at a time) |
 | GET | `/files/{name}` | download |
 | DELETE | `/files/{name}` | delete |

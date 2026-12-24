@@ -218,3 +218,14 @@ One entry per working session, newest at the bottom. Template:
 **Done:** `docs/team-guide.md`, a step-by-step guide for teammates: what the project is (plain words), tools to install, Git and GitHub setup, cloning `Xbisma/shardvault`, one-time project setup (build, backend venv, frontend packages), running it (dashboard, shell, demos), testing (`test.ps1` and each part, with the expected output), experiments and report rebuild, the daily Git workflow, a project map, troubleshooting and a glossary. Commands and expected outputs were taken from the scripts and `setup.md`; the install steps were not re-run on a clean machine.
 **Note:** the README "Status" section still says Phase 5 is pending and does not link the guide; left unchanged (the README is edited by the owner).
 
+## 2026-12-24: Review and six data-safety fixes
+**Who:** Jawad Mansoor, with Claude Code
+**Done:** reviewed the finished system, confirmed six defects by running it, wrote `scripts\safetytest.ps1`, fixed them (D-041). Report and slides updated to match.
+**Results:** safetytest 17/17, unit tests, selftest, faulttest (28 checks), bench, recoverytest, cuttest comparison, bridge end-to-end 7/7 and backend 20 pass.
+**Not verified:** these runs used a small stand-in for MPI (ranks as threads), because MS-MPI is not installed on that laptop. **Run `scripts\test.ps1` once on a machine with MS-MPI before the demo.** E1 to E5 were not repeated.
+
+## 2026-12-24: Dashboard redesign
+**Who:** Jawad Mansoor, with Claude Code
+**Done:** rebuilt the dashboard after the redesign canvas (D-042): `src/components/City.tsx`, `src/components/Rooms.tsx`, `src/world.ts`, `src/useWorld.ts`; the old panels were removed. The coordinator's `files` reply now says which nodes hold each chunk, and there are two new events (`file_stored`, `file_downloaded`). Demo script, team guide and report section 3.7 updated. Four dashboard screenshots added to the report as Figures 4 to 7 (`report/figures/dashboard_*.png`); the old Figures 4 to 9 are now 8 to 13. The screenshots were taken on the stand-in for MPI described below.
+**Results:** compared with the canvas picture by picture at 1440 px and 390 px with the same data: the only differences are which window a chunk sits in and the chart's history. Every button was tried in a browser against a running cluster. Bridge end-to-end 8/8, backend 20, frontend tests 8, safetytest 17/17, selftest, faulttest (28 checks), bench, cuttest comparison and the unit tests pass.
+**Not verified:** same as above, the cluster was the stand-in for MPI (ranks as threads). A 200 MB file was tried on it too (upload 10.7 s, crash repaired in about 9 s, the page stayed smooth); the full demo script was not rehearsed.
