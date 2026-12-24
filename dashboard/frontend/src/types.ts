@@ -41,6 +41,7 @@ export interface Health {
   below_target: number
   protection: { state: 'off' | 'idle' | 'last_cut' | 'copying' | 'protected'; seconds: number | null; unprotected: number }
   precopied: { copies: number; mb: number }
+  last_cut_unprotected: number
   trimmed: number
   chunk_seconds: { below_full: number; at_risk: number; unavailable: number }
   last_recovery: number | null
@@ -72,12 +73,11 @@ export interface FileInfo {
   size: number
   chunks: number
   version: number
+  chunk_ids: string[] // 8 characters each, in file order
 }
 
-export interface Sample {
-  t: number
-  full: number
-  two: number
-  one: number
-  zero: number
+export interface ChunkInfo {
+  id: string
+  size: number
+  nodes: number[] // ranks that hold a copy, including nodes that are down right now
 }
