@@ -66,6 +66,22 @@ def test_2_upload_list_download_identical(api, tmp_path):
     assert api.get("/files/missing.bin").status_code == 404
 
 
+def test_2b_files_say_where_every_chunk_is(api):
+    r = api.get("/files").json()
+    ids = r["files"][0]["chunk_ids"]
+    assert len(ids) == 9 and all(len(i) == 8 for i in ids)
+    chunks = {c["id"]: c for c in r["chunk_map"]}
+    assert set(chunks) == set(ids)
+    assert sum(chunks[i]["size"] for i in ids) == 8 * 1024 * 1024 + 777
+    for c in chunks.values():
+        assert sorted((n - 1) // 2 for n in c["nodes"]) == [0, 1, 2], "one copy in every zone"
+        for n in c["nodes"]:
+            assert list(DATA.glob(f"node_{n}/{c['id']}*.chunk")), f"node {n} does not hold {c['id']}"
+    ev = {e["event"]: e["detail"] for e in api.get("/events").json()["events"]}
+    assert ev["file_stored"] == "name=report.bin chunks=9"
+    assert ev["file_downloaded"] == "name=report.bin"
+
+
 def test_3_crash_is_detected_and_restore_revives(api):
     assert api.post("/nodes/3/crash").status_code == 200
     assert wait_for(lambda: states(api)[2] == "dead", 6), "node 3 not declared dead within 6 s"
@@ -96,6 +112,8 @@ def test_4_scheduled_cut_leaving_off_alive_with_protected_event(api):
     names = [e["event"] for e in ev]
     assert "protected" in names, names
     assert "power_off" in names and "power_on" in names
+    assert [e["detail"] for e in ev if e["event"] == "power_off"] == ["zone=B unprotected=0"] * 2
+    assert api.get("/snapshot").json()["health"]["last_cut_unprotected"] == 0
     assert not any(e["event"] == "node_dead" and e["node"] == 3 for e in ev), "a planned cut must not be a node_dead"
 
 

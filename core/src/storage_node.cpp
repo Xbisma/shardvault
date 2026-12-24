@@ -85,6 +85,17 @@ void send_heartbeat(Node& n) {
              pack_message(make_header(std::string(kHashLen, '0'), 0, 0)));
 }
 
+// Tells the coordinator which chunks are on this disk, so it can delete the ones it no longer knows
+// (a DELETE that was sent while this node was down never arrived).
+void send_inventory(Node& n) {
+  std::string ids;
+  for (const std::string& id : n.store.list())
+    if (id.size() == kHashLen) ids += id;
+  MsgHeader h = make_header(std::string(kHashLen, '0'), static_cast<uint32_t>(ids.size()), 0);
+  n.out.send(kCoordinatorRank, kTagInventory,
+             pack_message(h, reinterpret_cast<const uint8_t*>(ids.data()), ids.size()));
+}
+
 // Coordinator -> node: store a chunk.
 void handle_put(Node& n, const std::vector<uint8_t>& msg) {
   MsgHeader req = read_header(msg);
@@ -156,6 +167,7 @@ void run_storage_node(int rank, const std::string& data_dir) {
 
   const auto hb_interval = std::chrono::milliseconds(kHeartbeatIntervalMs);
   auto next_heartbeat = Clock::now();
+  send_inventory(node);  // the coordinator waits for this one before it starts
 
   for (;;) {
     node.out.reap();
@@ -196,6 +208,7 @@ void run_storage_node(int rank, const std::string& data_dir) {
         node.crashed = true;
       } else if (h.status == kCtlRestore) {
         node.crashed = false;
+        send_inventory(node);
         next_heartbeat = Clock::now();  // announce ourselves immediately
       }
       continue;
